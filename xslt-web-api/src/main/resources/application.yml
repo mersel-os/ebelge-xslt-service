@@ -50,9 +50,13 @@ springdoc:
 #
 # watch-enabled: External dizindeki dosya değişikliklerini otomatik algıla
 # watch-debounce-ms: Toplu değişikliklerde tek reload için bekleme süresi
+# seed-path: Açılışta içeriği asset dizinine kopyalanan (üzerine yazılan) dizin.
+#            İmaja gömülü veya salt-okunur bağlanan özel asset'ler için (özel belge
+#            türleri, varsayılan XSLT şablonları, profiller). Env: XSLT_ASSETS_SEED_PATH
 xslt:
   assets:
     external-path: ${XSLT_ASSETS_EXTERNAL_PATH:}
+    seed-path: ${XSLT_ASSETS_SEED_PATH:}
     watch-enabled: ${XSLT_ASSETS_WATCH_ENABLED:true}
     watch-debounce-ms: ${XSLT_ASSETS_WATCH_DEBOUNCE_MS:500}
   cache:
@@ -66,9 +70,41 @@ xslt:
   # script hash'leri, connect-src 'none', form-action 'none' ile.
   security:
     csp: ${XSLT_SECURITY_CSP:}
+    # ── Güvenlik Bildirimleri (Slack) ────────────────────────────────
+    # Engellenen her davranış log'a ve xslt_security_events_total metriğine yazılır.
+    # webhook-url doluysa Slack'e de gönderilir. Adres gizli bilgidir: Secret olarak verin.
+    # Slack'e ne gideceği (log ve metrik her zaman tamdır):
+    #   min-severity: LOW | MEDIUM | HIGH | CRITICAL — bu seviyenin altı gitmez; OFF: yalnız include gider
+    #   include: seviyesine bakılmadan gidecek konu ya da olay türleri (virgülle)
+    #   exclude: hiç gitmeyecek konu ya da olay türleri (virgülle); include'a üstün gelir
+    #   Konular: template, xml, html, admin, traffic. Olay türleri README'de.
+    # label: mesajda görünen ortam adı (örn. prod)
+    # repeat-interval: aynı olayın tekrarlarının ilk özet aralığı; sürdükçe uzar
+    slack:
+      webhook-url: ${XSLT_SECURITY_SLACK_WEBHOOK_URL:}
+      min-severity: ${XSLT_SECURITY_SLACK_MIN_SEVERITY:LOW}
+      include: ${XSLT_SECURITY_SLACK_INCLUDE:}
+      exclude: ${XSLT_SECURITY_SLACK_EXCLUDE:}
+      label: ${XSLT_SECURITY_SLACK_LABEL:}
+      repeat-interval: ${XSLT_SECURITY_SLACK_REPEAT_INTERVAL:5m}
+  # ── XSLT Sandbox İstisnaları ─────────────────────────────────────
+  # Varsayılan: boş. Sandbox'lı XSLT ve Schematron hiçbir dosyayı okuyamaz.
+  # İstisna yalnızca varsayılan XSLT şablonlarına ve Schematron'a (özel kurallar
+  # dahil) uygulanır; /v1/transform ile gelen ve belgeye gömülü XSLT her zaman tam
+  # kısıtlı çalışır. Yalnızca başlangıçta okunur; yönetici API'si değiştiremez.
+  # resource-dirs: Mutlak dizinler (virgülle ayrılmış). İçindeki var olan dosyalar
+  #   doc(), document(), unparsed-text*(), json-doc(), xsl:include/xsl:import ile
+  #   mutlak file: URI'siyle okunabilir (göreli URI çalışmaz). Dizin dışı, ağ, listeleme ve yazma kapalı kalır.
+  #   Dizine sonradan eklenen dosyalar yeniden başlatmadan okunur. Dizine yalnızca
+  #   gizli olmayan dosyalar koyun. Ortam değişkenleri için istisna yoktur.
+  # Env: XSLT_SANDBOX_RESOURCE_DIRS
+  sandbox:
+    resource-dirs: ${XSLT_SANDBOX_RESOURCE_DIRS:}
   # ── Filigran (Watermark) ─────────────────────────────────────────
+  # Görünüm, asset dizinine konan watermark.css ile özelleştirilebilir (README → Filigran).
   watermark:
     count: ${XSLT_WATERMARK_COUNT:3}
+    rows: ${XSLT_WATERMARK_ROWS:200}
   # ── Boyut Limitleri ──────────────────────────────────────────────
   limits:
     max-document-size-mb: ${XSLT_MAX_DOCUMENT_SIZE_MB:100}
@@ -99,7 +135,7 @@ xslt:
 # POST /v1/admin/packages/sync ile tetiklenir.
 #
 # enabled: Sync özelliğini aç/kapa
-# auto-sync-on-startup: İlk kurulumda (asset dizini boşken) otomatik sync
+# auto-sync-on-startup: İlk kurulumda (GİB paket dizini validator/ boşken) otomatik sync
 # target-path: İndirilen dosyaların yazılacağı dizin
 #   - Boş bırakılırsa xslt.assets.external-path kullanılır
 # package-urls: Paket bazlı kalıcı indirme URL override'ı. GİB arşiv linkleri

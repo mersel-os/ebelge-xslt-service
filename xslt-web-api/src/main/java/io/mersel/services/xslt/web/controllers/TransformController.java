@@ -6,7 +6,10 @@ import io.mersel.services.xslt.application.interfaces.IXsltTransformer.Transform
 import io.mersel.services.xslt.application.models.TransformRequest;
 import io.mersel.services.xslt.application.models.TransformResult;
 import io.mersel.services.xslt.infrastructure.diagnostics.XsltMetrics;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import io.mersel.services.xslt.web.dto.TransformRequestDto;
+import io.mersel.services.xslt.web.infrastructure.HeaderValueSanitizer;
+import io.mersel.services.xslt.web.infrastructure.SecurityEventDetails;
 import io.mersel.services.xslt.web.infrastructure.XsltHeaders;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.headers.Header;
@@ -65,6 +68,8 @@ public class TransformController {
     private static final MediaType TEXT_HTML_UTF8 = new MediaType("text", "html", StandardCharsets.UTF_8);
     private static final String VALID_TRANSFORM_TYPES = String.join(", ",
             Arrays.stream(TransformType.values()).map(Enum::name).toList());
+    private static final int MAX_CUSTOM_ERROR_HEADER_LENGTH = 500;
+    private static final int MAX_SECURITY_VIOLATIONS_HEADER_LENGTH = 1000;
 
     @Value("${xslt.limits.max-document-size-mb:${XSLT_MAX_DOCUMENT_SIZE_MB:100}}")
     private int maxDocumentSizeMb;
@@ -103,12 +108,12 @@ public class TransformController {
                             headers = {
                                     @Header(name = "X-Xslt-Default-Used", description = "Varsayılan XSLT kullanıldı mı", schema = @Schema(type = "boolean")),
                                     @Header(name = "X-Xslt-Embedded-Used", description = "Belgeden çıkarılan gömülü XSLT kullanıldı mı", schema = @Schema(type = "boolean")),
-                                    @Header(name = "X-Xslt-Custom-Error", description = "Özel/gömülü XSLT hata mesajı (varsa)", schema = @Schema(type = "string")),
+                                    @Header(name = "X-Xslt-Custom-Error", description = "Özel/gömülü XSLT hata mesajı (varsa). En fazla 500 karakter, ISO-8859-1: ü/ç/ö korunur; ı/ş/ğ/İ i/s/g/I, uzun tire '-', karşılığı olmayan karakter '?' olur.", schema = @Schema(type = "string")),
                                     @Header(name = "X-Xslt-Duration-Ms", description = "İşlem süresi (ms)", schema = @Schema(type = "integer")),
                                     @Header(name = "X-Xslt-Watermark-Applied", description = "Filigran uygulandı mı", schema = @Schema(type = "boolean")),
                                     @Header(name = "X-Xslt-Output-Size", description = "Çıktı boyutu (byte)", schema = @Schema(type = "integer")),
                                     @Header(name = "X-Xslt-Scripts-Removed", description = "Güvenlik nedeniyle kaldırılan script sayısı", schema = @Schema(type = "integer")),
-                                    @Header(name = "X-Xslt-Security-Violations", description = "Tespit edilen güvenlik ihlalleri (virgülle ayrılmış). Yoksa ihlal tespit edilmemiş demektir.", schema = @Schema(type = "string"))
+                                    @Header(name = "X-Xslt-Security-Violations", description = "Tespit edilen güvenlik ihlalleri (virgülle ayrılmış). Yoksa ihlal tespit edilmemiş demektir. En fazla 1000 karakter, X-Xslt-Custom-Error ile aynı ISO-8859-1 kuralları geçerli.", schema = @Schema(type = "string"))
                             }
                     ),
                     @ApiResponse(responseCode = "400", description = "Geçersiz istek (eksik dosya, geçersiz tip)", content = @Content(mediaType = "application/problem+json")),
@@ -149,6 +154,11 @@ public class TransformController {
         log.info("Dönüşüm isteği — Tip: {}, Özel XSLT: {}, Gömülü XSLT: {}, Filigran: {}",
                 transformType, hasCustomXslt, useEmbedded, requestDto.getWatermarkText() != null);
 
+        // ── Güvenlik olayı olursa yazılacak bilgiler ───────────────────
+        SecurityEvents.detail("Dönüşüm tipi", transformType::name);
+        SecurityEventDetails.describeDocument(requestDto.getDocument());
+        SecurityEventDetails.describeFile("XSLT dosyası", requestDto.getTransformer());
+
         // ── İstek modeli oluştur ───────────────────────────────────────
         var request = new TransformRequest();
         request.setTransformType(transformType);
@@ -162,6 +172,10 @@ public class TransformController {
 
         // ── Dönüşüm (TransformException fırlarsa GlobalExceptionHandler yakalar) ──
         TransformResult result = xsltTransformer.transform(request);
+
+        SecurityEvents.detail("Sonuç", () -> result.isDefaultXslUsed()
+                ? "HTML varsayılan şablonla üretildi" + (result.getCustomXsltError() != null ? ", gönderilen şablon reddedildi" : "")
+                : result.isEmbeddedXsltUsed() ? "HTML gömülü şablonla üretildi" : "HTML gönderilen şablonla üretildi");
 
         int outputSize = result.getHtmlContent() != null ? result.getHtmlContent().length : 0;
         xsltMetrics.recordTransform(
@@ -190,28 +204,22 @@ public class TransformController {
         headers.set(XsltHeaders.OUTPUT_SIZE, String.valueOf(result.getHtmlContent().length));
         headers.set(XsltHeaders.SCRIPTS_REMOVED, String.valueOf(result.getRemovedScriptCount()));
 
-        // Güvenlik ihlalleri — tüketici incelesin diye
+        // Güvenlik ihlalleri — tüketici incelesin diye.
+        // Serbest metin header'ları HeaderValueSanitizer'dan geçer: CRLF temizlenir
+        // (HTTP Response Splitting) ve ISO-8859-1 dışı karakterler sadeleştirilir;
+        // aksi halde Tomcat "ı", "ş", "ğ" içeren header'ı yanıttan tamamen düşürür.
         if (!result.getSecurityViolations().isEmpty()) {
-            String violations = result.getSecurityViolations().stream()
-                    .map(v -> v.replaceAll("[\\r\\n]", " "))
-                    .collect(Collectors.joining(", "));
-            if (violations.length() > 1000) {
-                violations = violations.substring(0, 1000);
-            }
-            headers.set(XsltHeaders.SECURITY_VIOLATIONS, violations);
+            String violations = String.join(", ", result.getSecurityViolations());
+            headers.set(XsltHeaders.SECURITY_VIOLATIONS,
+                    HeaderValueSanitizer.sanitize(violations, MAX_SECURITY_VIOLATIONS_HEADER_LENGTH));
         }
 
         // Dinamik CSP — izin verilen scriptlerin hash'leri ile
         headers.set("Content-Security-Policy", buildTransformCsp(result.getAllowedScriptHashes()));
 
         if (result.getCustomXsltError() != null) {
-            // CRLF sanitize — HTTP Response Splitting koruması
-            String sanitized = result.getCustomXsltError()
-                    .replaceAll("[\\r\\n]", " ");
-            if (sanitized.length() > 500) {
-                sanitized = sanitized.substring(0, 500);
-            }
-            headers.set(XsltHeaders.CUSTOM_ERROR, sanitized);
+            headers.set(XsltHeaders.CUSTOM_ERROR,
+                    HeaderValueSanitizer.sanitize(result.getCustomXsltError(), MAX_CUSTOM_ERROR_HEADER_LENGTH));
         }
 
         return new ResponseEntity<>(result.getHtmlContent(), headers, HttpStatus.OK);

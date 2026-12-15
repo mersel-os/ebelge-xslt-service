@@ -1,6 +1,8 @@
 package io.mersel.services.xslt.infrastructure;
 
 import io.mersel.services.xslt.application.models.SanitizationResult;
+import io.mersel.services.xslt.infrastructure.security.SecurityEventType;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Attribute;
 import org.jsoup.nodes.Document;
@@ -110,6 +112,7 @@ public class HtmlSanitizer {
             Elements elements = doc.getElementsByTag(tag);
             if (!elements.isEmpty()) {
                 log.debug("Tehlikeli tag kaldırılıyor: <{}> ({} adet)", tag, elements.size());
+                SecurityEvents.report(SecurityEventType.ACTIVE_HTML, "<" + tag + ">");
                 elements.remove();
             }
         }
@@ -125,6 +128,7 @@ public class HtmlSanitizer {
             }
             for (String attr : toRemove) {
                 el.removeAttr(attr);
+                SecurityEvents.report(SecurityEventType.ACTIVE_HTML, attr.toLowerCase(Locale.ROOT) + " özelliği");
             }
         }
     }
@@ -140,6 +144,7 @@ public class HtmlSanitizer {
                             // img src'de javascript: URL'i silmek yeterli, tag'i silmeye gerek yok
                         }
                         el.removeAttr(attr);
+                        SecurityEvents.report(SecurityEventType.ACTIVE_HTML, attr + "=\"javascript:\" adresi");
                     }
                 }
             }
@@ -150,14 +155,19 @@ public class HtmlSanitizer {
         Elements metas = doc.select("meta[http-equiv=refresh]");
         if (!metas.isEmpty()) {
             log.debug("meta http-equiv=refresh kaldırılıyor ({} adet)", metas.size());
+            SecurityEvents.report(SecurityEventType.ACTIVE_HTML, "<meta http-equiv=\"refresh\">");
             metas.remove();
         }
     }
 
     private void removeDangerousLinks(Document doc) {
-        doc.select("link[rel=import]").remove();
-        doc.select("link[rel=preload][as=script]").remove();
-        doc.select("link[rel=modulepreload]").remove();
+        for (String selector : List.of("link[rel=import]", "link[rel=preload][as=script]", "link[rel=modulepreload]")) {
+            Elements links = doc.select(selector);
+            if (!links.isEmpty()) {
+                links.remove();
+                SecurityEvents.report(SecurityEventType.ACTIVE_HTML, selector);
+            }
+        }
     }
 
     /**
@@ -177,6 +187,7 @@ public class HtmlSanitizer {
                 String reason = "Harici script kaynağı engellendi: " + script.attr("src");
                 removalReasons.add(reason);
                 log.debug(reason);
+                SecurityEvents.report(SecurityEventType.EXTERNAL_SCRIPT, script.attr("src"));
                 toRemove.add(script);
                 removedCount++;
                 continue;
@@ -194,6 +205,7 @@ public class HtmlSanitizer {
                 String reason = "Script exfiltration API içeriyor: " + blockedReason;
                 removalReasons.add(reason);
                 log.debug(reason);
+                SecurityEvents.report(SecurityEventType.SCRIPT_API, blockedReason);
                 toRemove.add(script);
                 removedCount++;
             } else {

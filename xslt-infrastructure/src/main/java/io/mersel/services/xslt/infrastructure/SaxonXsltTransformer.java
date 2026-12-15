@@ -8,13 +8,13 @@ import io.mersel.services.xslt.application.models.SanitizationResult;
 import io.mersel.services.xslt.application.models.TransformRequest;
 import io.mersel.services.xslt.application.models.TransformResult;
 import io.mersel.services.xslt.infrastructure.diagnostics.XsltMetrics;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import net.sf.saxon.s9api.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import javax.xml.transform.stream.StreamSource;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -26,18 +26,30 @@ import java.util.*;
  * Varsayılan şablonlar uygulama başlangıcında ön-derlenir.
  * <p>
  * {@link Reloadable} arayüzü ile hot-reload destekler.
+ * <p>
+ * Güvenlik: Kullanıcı XSLT'si, gömülü XSLT ve varsayılan şablon yollarının hepsi
+ * {@link XsltSandbox} ile sandbox'lanmış işlemciler üzerinde çalışır; XML ve XSLT
+ * dosya sistemine ve ağa çıkmayan bir ayrıştırıcıyla okunur. Operatörün açtığı istisnalar
+ * ({@link XsltSandboxPolicy}) yalnızca varsayılan şablonlara uygulanır; istekle gelen ve
+ * belgeye gömülü XSLT her zaman istisnasız işlemcide derlenir.
  */
 @Service
 public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
 
     private static final Logger log = LoggerFactory.getLogger(SaxonXsltTransformer.class);
 
+    /** Güvenlik olaylarında varsayılan şablonların adı. */
+    private static final String DEFAULT_TEMPLATE = "varsayılan şablon ";
+
     private final AssetManager assetManager;
     private final WatermarkService watermarkService;
     private final HtmlSanitizer htmlSanitizer;
     private final EmbeddedXsltExtractor embeddedXsltExtractor;
     private final XsltMetrics metrics;
+    /** İstekle gelen ve gömülü XSLT: istisnasız sandbox. */
     private final Processor processor;
+    /** Varsayılan şablonlar: operatörün sandbox istisnalarıyla. */
+    private final Processor templateProcessor;
 
     private static final Map<TransformType, String> TRANSFORM_XSL_MAP = Map.ofEntries(
             Map.entry(TransformType.INVOICE, "default_transformers/eInvoice_Base.xslt"),
@@ -58,15 +70,27 @@ public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
      */
     private volatile Map<TransformType, XsltExecutable> compiledTransforms = Map.of();
 
+    /**
+     * Sandbox istisnası olmadan oluşturur.
+     */
     public SaxonXsltTransformer(AssetManager assetManager, WatermarkService watermarkService,
                                HtmlSanitizer htmlSanitizer,
                                EmbeddedXsltExtractor embeddedXsltExtractor, XsltMetrics metrics) {
+        this(assetManager, watermarkService, htmlSanitizer, embeddedXsltExtractor, metrics, XsltSandboxPolicy.STRICT);
+    }
+
+    @Autowired
+    public SaxonXsltTransformer(AssetManager assetManager, WatermarkService watermarkService,
+                               HtmlSanitizer htmlSanitizer,
+                               EmbeddedXsltExtractor embeddedXsltExtractor, XsltMetrics metrics,
+                               XsltSandboxPolicy sandboxPolicy) {
         this.assetManager = assetManager;
         this.watermarkService = watermarkService;
         this.htmlSanitizer = htmlSanitizer;
         this.embeddedXsltExtractor = embeddedXsltExtractor;
         this.metrics = metrics;
-        this.processor = new Processor(false);
+        this.processor = XsltSandbox.newProcessor();
+        this.templateProcessor = XsltSandbox.newProcessor(sandboxPolicy);
     }
 
     // ── Reloadable ──────────────────────────────────────────────────
@@ -81,14 +105,15 @@ public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
         long startTime = System.currentTimeMillis();
         var newCache = new HashMap<TransformType, XsltExecutable>();
         var errors = new ArrayList<String>();
-        var compiler = processor.newXsltCompiler();
+        var compiler = XsltSandbox.newCompiler(templateProcessor);
         int missingCount = 0;
 
         for (var entry : TRANSFORM_XSL_MAP.entrySet()) {
             try {
                 if (assetManager.assetExists(entry.getValue())) {
-                    try (var is = assetManager.getAssetStream(entry.getValue())) {
-                        var executable = compiler.compile(new StreamSource(is));
+                    try (var scope = SecurityEvents.openTemplate(DEFAULT_TEMPLATE + entry.getValue());
+                         var is = assetManager.getAssetStream(entry.getValue())) {
+                        var executable = compiler.compile(XsltSandbox.secureStylesheetSource(is));
                         newCache.put(entry.getKey(), executable);
                         log.debug("  {} XSLT şablonu derlendi", entry.getKey());
                     }
@@ -139,7 +164,7 @@ public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
         // ───────────────────────────────────────────────────────────────
 
         if (request.getTransformer() != null && request.getTransformer().length > 0) {
-            try {
+            try (var scope = SecurityEvents.openTemplate("istekle gönderilen XSLT", request.getTransformer())) {
                 htmlContent = transformWithCustomXslt(request.getDocument(), request.getTransformer());
                 log.info("Kullanıcının yüklediği XSLT ile dönüşüm başarılı");
             } catch (Exception e) {
@@ -153,7 +178,7 @@ public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
             byte[] embeddedXslt = embeddedXsltExtractor.extract(request.getDocument());
 
             if (embeddedXslt != null && embeddedXslt.length > 0) {
-                try {
+                try (var scope = SecurityEvents.openTemplate("belgeye gömülü XSLT", embeddedXslt)) {
                     htmlContent = transformWithCustomXslt(request.getDocument(), embeddedXslt);
                     embeddedXsltUsed = true;
                     log.info("Belgeden çıkarılan gömülü XSLT ile dönüşüm başarılı");
@@ -216,45 +241,37 @@ public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
                     "Desteklenmeyen dönüşüm tipi veya XSLT yüklü değil: " + transformType);
         }
 
-        try {
-            var transformer = executable.load30();
+        try (var scope = SecurityEvents.openTemplate(DEFAULT_TEMPLATE + TRANSFORM_XSL_MAP.get(transformType))) {
+            var transformer = XsltSandbox.load(executable);
             var outputStream = new ByteArrayOutputStream();
-            var serializer = processor.newSerializer(outputStream);
-            transformer.transform(new StreamSource(new ByteArrayInputStream(document)), serializer);
+            var serializer = templateProcessor.newSerializer(outputStream);
+            transformer.transform(XsltSandbox.secureSource(document), serializer);
             return outputStream.toByteArray();
-        } catch (SaxonApiException e) {
+        } catch (SaxonApiException | SaxonApiUncheckedException e) {
             metrics.recordError("transform");
             throw new TransformException("XSLT dönüşüm hatası: " + e.getMessage(), e);
         }
     }
 
     /**
-     * Kullanıcı tarafından sağlanan XSLT ile dönüşüm.
+     * Kullanıcının yüklediği ya da belgeye gömülü XSLT ile dönüşüm.
      * <p>
-     * Güvenlik: URIResolver kısıtlanmıştır — xsl:import, xsl:include ve document()
-     * fonksiyonu ile harici kaynaklara (HTTP, file:// vb.) erişim engellenir (SSRF koruması).
+     * Güvenlik: {@link XsltSandbox} — xsl:import/xsl:include, doc()/document(), unparsed-text,
+     * collection, environment-variable, system-property ve xsl:result-document ile dosya sistemine,
+     * ağa ve ortama erişim engellenir; XML ve XSLT de dosya sistemine ve ağa çıkmadan okunur.
      */
     private byte[] transformWithCustomXslt(byte[] document, byte[] xsltContent) throws SaxonApiException {
         String xsltString = new String(xsltContent, StandardCharsets.UTF_8);
         xsltString = xsltString.replace("Windows-1254", "UTF-8");
 
-        var compiler = processor.newXsltCompiler();
-        // SSRF koruması — harici URI çözümlemesini engelle
-        compiler.setURIResolver((href, base) -> {
-            throw new javax.xml.transform.TransformerException(
-                    "Güvenlik: Harici URI çözümlemesi devre dışı — " + href);
-        });
-        var executable = compiler.compile(new StreamSource(
-                new ByteArrayInputStream(xsltString.getBytes(StandardCharsets.UTF_8))));
-        var transformer = executable.load30();
-        transformer.setURIResolver((href, base) -> {
-            throw new javax.xml.transform.TransformerException(
-                    "Güvenlik: Harici URI çözümlemesi devre dışı — " + href);
-        });
+        var compiler = XsltSandbox.newCompiler(processor);
+        var executable = compiler.compile(
+                XsltSandbox.secureStylesheetSource(xsltString.getBytes(StandardCharsets.UTF_8)));
+        var transformer = XsltSandbox.load(executable);
 
         var outputStream = new ByteArrayOutputStream();
         var serializer = processor.newSerializer(outputStream);
-        transformer.transform(new StreamSource(new ByteArrayInputStream(document)), serializer);
+        transformer.transform(XsltSandbox.secureSource(document), serializer);
 
         return outputStream.toByteArray();
     }

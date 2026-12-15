@@ -4,7 +4,8 @@
     <springProfile name="default,dev">
         <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
             <encoder>
-                <pattern>%d{HH:mm:ss.SSS} %highlight(%-5level) [%thread] %cyan(%logger{36}) - %msg%n</pattern>
+                <!-- Mesajdaki satır sonları boşluğa çevrilir: istekten gelen metin sahte log satırı açamaz. -->
+                <pattern>%d{HH:mm:ss.SSS} %highlight(%-5level) [%thread] %cyan(%logger{36}) - %replace(%msg){'[\r\n]+', ' '}%n</pattern>
             </encoder>
         </appender>
 
@@ -15,9 +16,8 @@
 
     <springProfile name="prod">
         <appender name="JSON" class="ch.qos.logback.core.ConsoleAppender">
-            <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
-                <pattern>{"timestamp":"%d{yyyy-MM-dd'T'HH:mm:ss.SSSZ}","level":"%level","logger":"%logger{36}","thread":"%thread","message":"%msg"}%n</pattern>
-            </encoder>
+            <!-- Satır başına bir JSON nesnesi; mesajlar kaçışlanır, istekten gelen metin kayda alan ekleyemez. -->
+            <encoder class="io.mersel.services.xslt.web.logging.JsonLineEncoder"/>
         </appender>
 
         <root level="INFO">

@@ -217,6 +217,42 @@ public class XsltMetrics {
     }
 
     /**
+     * Engellenen bir davranışı say.
+     *
+     * @param type     olay türü
+     * @param severity olay seviyesi
+     */
+    public void recordSecurityEvent(String type, String severity) {
+        securityEventCounter(type, severity).increment();
+    }
+
+    /** Sayacı artırmadan, sıfır değeriyle yayımlar. */
+    public void registerSecurityEvent(String type, String severity) {
+        securityEventCounter(type, severity);
+    }
+
+    private Counter securityEventCounter(String type, String severity) {
+        return Counter.builder("xslt_security_events_total")
+                .tag("type", type)
+                .tag("severity", severity)
+                .description("Engellenen güvenlik olayı sayısı")
+                .register(registry);
+    }
+
+    /**
+     * Slack güvenlik bildiriminin sonucunu say.
+     *
+     * @param result "sent", "retry" veya "rejected"
+     */
+    public void recordSecurityAlert(String result) {
+        Counter.builder("xslt_security_alerts_total")
+                .tag("result", result)
+                .description("Slack'e gönderilen güvenlik bildirimi denemeleri")
+                .register(registry)
+                .increment();
+    }
+
+    /**
      * Doğrulama profili kullanım metrikleri kaydet.
      *
      * @param profile          Profil adı (veya "none")

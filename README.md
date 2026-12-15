@@ -20,6 +20,7 @@ E-Fatura, E-İrsaliye, E-Arşiv ve diğer e-dönüşüm belgeleri için XML doğ
 - **Schematron Parametreleri** — Doğrulama sırasında dinamik değişken geçirme (`$sessionVkn` vb.), otomatik parametre tanıma
 - **Mesaj Placeholder'ları** — Hata mesajlarında `{{xpath}}` ile XML değerlerini gösterme (`<sch:value-of>`)
 - **Doğrulama Profilleri** — İmzasız belge doğrulama, kural bastırma, XSD override (YAML yapılandırmalı)
+- **Özel Belge Türleri** — Servisin tanımadığı kök elementler için kod değiştirmeden XSD + opsiyonel Schematron tanımı (`custom-document-types.yml`)
 - **Hot-Reload** — Dosya değişikliğinde veya API ile yeniden yükleme, restart gerekmez
 - **External Asset Override** — XSD, XSLT, Schematron dosyalarını Docker volume mount ile dışarıdan besle
 - **GİB Paket Otomatik Sync** — GİB resmi paketlerini API ile indir ve güncelle
@@ -29,7 +30,8 @@ E-Fatura, E-İrsaliye, E-Arşiv ve diğer e-dönüşüm belgeleri için XML doğ
 - **Monitoring** — Prometheus metrikleri + Grafana dashboard (30+ panel)
 - **Kimlik Doğrulama** — Token tabanlı admin auth, env'den yapılandırılabilir
 - **Güvenlik Başlıkları** — CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy
-- **Filigran** — Dönüştürülmüş HTML'e otomatik filigran ekleme
+- **Güvenlik Olayları** — Engellenen her davranış log'a ve metriğe yazılır, istenirse Slack'e bildirilir ([ayrıntılar](#güvenlik-olayları-ve-slack-bildirimi))
+- **Filigran** — Dönüştürülmüş HTML'e her basılan sayfada görünen filigran; görünüm `watermark.css` ile özelleştirilebilir ([kılavuz](docs/filigran.md))
 
 ### Teknoloji
 
@@ -205,7 +207,9 @@ Başarılı dönüşümde **ham HTML** döner (`text/html`). Metadata, response 
 2. `useEmbeddedXslt=true` ve belgede gömülü XSLT varsa → belgeden çıkar ve kullan
 3. Hiçbiri yoksa → varsayılan XSLT şablonu
 
-> **DOCTYPE sınırı:** Gömülü XSLT içinde tanımlanan dahili entity subset'leri desteklenir. Harici DTD/entity çözümlemesi güvenlik nedeniyle kapalıdır; yalnızca harici DTD'de tanımlanan entity'lere bağımlı şablonlar kullanılmaz ve varsayılan XSLT'ye dönülür.
+> **DOCTYPE sınırı:** Gömülü XSLT içinde tanımlanan dahili entity subset'leri desteklenir. Gömülü XSLT'de harici DTD kullanılamaz; böyle bir şablon kullanılmaz ve varsayılan XSLT'ye dönülür. İstekle yüklenen XSLT'de ve varsayılan şablonlarda standart W3C DTD'leri (XHTML 1.0/1.1 ve karakter setleri) çalışır: uygulamayla gelen kopyadan okunur, ağa çıkılmaz. Diğer harici DTD'ler reddedilir; gereken entity'leri iç alt kümede tanımlayın (`<!DOCTYPE xsl:stylesheet [<!ENTITY nbsp "&#160;">]>`).
+
+> **XSLT sandbox:** Yüklenen XSLT, gömülü XSLT ve varsayılan şablonlar aynı kısıtlı Saxon yapılandırmasıyla çalışır. `environment-variable()` her zaman boş döner, `system-property()` JVM özelliklerini döndürmez. `doc()`/`document()`, `unparsed-text*()`, `json-doc()`, `collection()`, `uri-collection()` ve `xsl:include`/`xsl:import` hiçbir protokolle dosyaya ya da ağa erişemez. `href` içeren `xsl:result-document` derlenmez; `transform()`, `load-xquery-module()` ve `saxon:doc()` kullanılamaz. Girdi XML'i ve XSLT dosya sistemine ve ağa çıkmadan okunur (bkz. DOCTYPE sınırı). Özel veya gömülü XSLT bu kısıtlara takılırsa varsayılan XSLT'ye dönülür ve neden `X-Xslt-Custom-Error` header'ında bildirilir; varsayılan şablon takılırsa `422` döner. Varsayılan şablonların okuyabileceği dizinler yapılandırmayla açılabilir; bkz. [Okunabilir Dizinler](#okunabilir-dizinler-xslt-sandbox).
 
 ```bash
 # Varsayılan XSLT ile
@@ -227,16 +231,20 @@ curl -v -X POST http://localhost:8080/v1/transform \
   -F "watermarkText=TASLAK"
 ```
 
+Filigranın görünümü ve ayarları için [Filigran](#filigran) bölümüne bakın.
+
 **Response Header'ları:**
 
 | Header | Tip | Açıklama |
 |--------|-----|----------|
 | `X-Xslt-Default-Used` | boolean | Varsayılan XSLT şablonu kullanıldı mı |
 | `X-Xslt-Embedded-Used` | boolean | Belgeden çıkarılan gömülü XSLT kullanıldı mı |
-| `X-Xslt-Custom-Error` | string | Özel/gömülü XSLT hata mesajı (sadece fallback durumunda) |
+| `X-Xslt-Custom-Error` | string | Özel/gömülü XSLT hata mesajı (sadece fallback durumunda). En fazla 500 karakter, ISO-8859-1: ü/ç/ö korunur; ı, ş, ğ, İ `i`, `s`, `g`, `I`; uzun tire `-` olur, karşılığı olmayan karakter `?` olur |
 | `X-Xslt-Duration-Ms` | integer | İşlem süresi (milisaniye) |
 | `X-Xslt-Watermark-Applied` | boolean | Filigran uygulandı mı |
 | `X-Xslt-Output-Size` | integer | Çıktı boyutu (byte) |
+| `X-Xslt-Scripts-Removed` | integer | Güvenlik nedeniyle kaldırılan script sayısı |
+| `X-Xslt-Security-Violations` | string | Tespit edilen güvenlik ihlalleri (virgülle ayrılmış). Header yoksa ihlal yok. En fazla 1000 karakter, `X-Xslt-Custom-Error` ile aynı ISO-8859-1 kuralları geçerli |
 
 **Hata Yanıtı (422 — RFC 7807):**
 ```json
@@ -310,6 +318,7 @@ curl http://localhost:8080/v1/admin/packages
 | `EARCHIVE_REPORT_EDOVIZ` | e-Döviz ve Kıymetli Maden Raporu (`belge`) |
 | `EARCHIVE_REPORT_EDEKONT` | e-Dekont Raporu (`bankReceipt`) |
 | `EARCHIVE_REPORT_EGIDER_PUSULASI` | e-Gider Pusulası Raporu (`eGiderPusulasi`) |
+| `EARCHIVE_DATA` | e-Arşiv Veri (`eArsivVeri` kökü, serbest meslek makbuzu verisi; genel e-Arşiv paketindeki `eArsivVeri.xsd`, Schematron yok) |
 | `EDEFTER` | e-Defter |
 
 > **Doğrulama kapsamı:** e-Döviz, e-Dekont ve e-Gider Pusulası **belgeleri** UBL
@@ -359,6 +368,11 @@ Kaynak paketler: [e-Arşiv 1.1.8](https://ebelge.gib.gov.tr/dosyalar/kilavuzlar/
 [e-Dekont](https://ebelge.gib.gov.tr/dosyalar/eDekont_Paketi.rar),
 [e-Gider Pusulası](https://ebelge.gib.gov.tr/dosyalar/kilavuzlar/e-Gider_Pusulasi_Paketi.rar).
 Paket inceleme tarihi: 05.09.2026.
+
+Genel e-Arşiv paketi aynı namespace'te ayrı bir kök için `eArsivVeri.xsd` de içerir
+(`eArsivVeri`: `baslik` + `serbestMeslekMakbuz`). Bu kök rapor ailesi değildir;
+`EARCHIVE_DATA` olarak tespit edilip bu şemayla doğrulanır. Paketteki `earsiv_schematron.xsl`
+yalnız `eArsivRaporu` için kural içerdiğinden Schematron adımı atlanır.
 
 ### Schematron
 
@@ -459,6 +473,8 @@ Admin panelinden (`Kurallar` tab'ı) veya `PUT /v1/admin/schematron-rules` API's
 | **Mesaj** | Hata mesajı — `{{xpath}}` placeholder'ları desteklenir |
 | **Flag** | Hata seviyesi (`error`, `warning`, `info`) |
 
+> **Sandbox:** Özel kurallar, derlenen Schematron'un geri kalanıyla birlikte [XSLT dönüşümündeki](#xslt-dönüşüm) kısıtlı Saxon yapılandırmasında çalışır: `environment-variable()` boş döner, `system-property()` JVM özelliklerini döndürmez, `doc()`/`document()`, `saxon:doc()`, `unparsed-text*()`, `json-doc()`, `collection()` ve `uri-collection()` dosyaya ya da ağa erişemez. Kural bu yüzden reddedilmeden kaydedilir; erişim doğrulama sırasında engellenir ve yanıtta `Schematron doğrulama hatası: ...` mesajlı tek bir hata döner. `saxon:doc()` sandbox'ta hiç bulunmadığından onu doğrudan çağıran kural derlenmez (derleme hatası olarak raporlanır). Kurallar doğrulanan belgeyi, `parameters` ile geçirilen değerleri ve [Okunabilir Dizinler](#okunabilir-dizinler-xslt-sandbox) ile açılan dizinlerdeki dosyaları (ör. kod listeleri) kullanabilir.
+
 ### Dinamik Parametreler
 
 Kural test ifadelerinde `$parametre_adi` şeklinde değişkenler kullanılabilir. Bu değişkenler otomatik tanınır ve doğrulama isteğinde `parameters` alanı ile değerleri geçirilir.
@@ -503,6 +519,7 @@ Servisin kullandığı XSD, XSLT ve Schematron dosyaları dışarıdan beslenebi
 | `xslt.assets.external-path` | `XSLT_ASSETS_EXTERNAL_PATH` | (boş) | External asset dizini |
 | `xslt.assets.watch-enabled` | `XSLT_ASSETS_WATCH_ENABLED` | `true` | Dosya değişikliği izleme |
 | `xslt.assets.watch-debounce-ms` | `XSLT_ASSETS_WATCH_DEBOUNCE_MS` | `500` | Debounce süresi (ms) |
+| `xslt.assets.seed-path` | `XSLT_ASSETS_SEED_PATH` | (boş) | Açılışta içeriği asset dizinine kopyalanan (üzerine yazılan) dizin; seed'deki dosyalara admin API/UI ile yapılan düzenlemeler sonraki açılışta geri alınır |
 
 ### Override Edilebilir Dosya Yapısı
 
@@ -526,10 +543,105 @@ custom-assets/
 │   │   └── schema/                    # UBL-TR XSD dosyaları
 │   ├── earchive/                      # e-Arşiv dosyaları
 │   └── eledger/                       # e-Defter dosyaları
-└── validation-profiles.yml            # Özel doğrulama profilleri
+├── custom/                            # Özel belge türlerinin XSD'leri (GİB sync dokunmaz)
+├── custom-document-types.yml          # Özel belge türü tanımları
+├── validation-profiles.yml            # Özel doğrulama profilleri
+└── watermark.css                      # Filigran görünümü (opsiyonel, bkz. Filigran)
 ```
 
 Örnek yapı için `custom-assets.example/` dizinine bakın.
+
+### Özel Belge Türleri
+
+Servisin yerleşik olarak tanımadığı bir kök elementi doğrulatmak için kod değişikliği gerekmez.
+XSD setini asset dizininde `custom/` altına koyup `custom-document-types.yml` içinde tanımlayın:
+
+```yaml
+document-types:
+  - id: SAMPLE_VOUCHER                         # ^[A-Z][A-Z0-9_]{0,63}$, yerleşik adlarla çakışamaz
+    description: "Örnek belge"                # opsiyonel
+    root-namespace: "urn:example:sample:voucher-1"
+    root-element: Voucher                      # önek (prefix) olmadan
+    xsd: custom/sample/maindoc/Sample-Voucher-1.0.xsd
+    schematron: UBLTR_MAIN                     # opsiyonel, yerleşik Schematron tipi
+```
+
+- Kök elementi yerleşik kurallarla tanınmayan belge, namespace + yerel adı bir tanımla eşleşirse
+  o tanımla doğrulanır; yerleşik türler her zaman önceliklidir. Eşleşme yoksa yanıt yine `400`'dür.
+  Kökü yerleşik tespitin zaten tanıdığı tanımlar (ör. UBL-TR namespace'inde `Invoice`, ya da
+  `http://earsiv.efatura.gov.tr` namespace'indeki herhangi bir kök) hiç uygulanmayacağı için reddedilir.
+- Yanıtta `detectedDocumentType` tanımın `id` değeridir. Aynı değer profillerdeki `scope` ve
+  `xsd-overrides` anahtarlarında kullanılabilir. Yönetim arayüzünün profil düzenleyicisi yüklü
+  türleri `GET /v1/admin/custom-document-types` ile alır; bastırma kuralı **Kapsam** listesinde
+  ve XSD override **Schema Tipi** seçicisinde "Özel belge türleri" grubu altında gösterir.
+  Profil kaydedilince özel türlerin XSD override'ları da yerleşik türlerinki gibi hemen derlenir.
+- Ana XSD'nin göreceli `xs:import` / `xs:include` referansları kendi konumuna göre çözülür; kendi
+  ortak XSD'lerini getiren setler GİB'in ortak XSD'leriyle karışmaz.
+- `schematron` verilmezse Schematron adımı atlanır ve `validSchematron=true` döner.
+- Tanımlar ve XSD'ler hot-reload ile yüklenir. Hatalı tanımlar reload sonucunda
+  (`Custom Document Types` bileşeni) raporlanır ve atlanır. Dosya okunamazsa ya da yapısı hatalıysa
+  (kök eşleme değil, `document-types` liste değil) reload `FAILED` döner ve önceki tanımlar korunur.
+  Yeni eklenen ya da XSD yolu değişen bir tanım, XSD reload'u tamamlanmadan gelen ilk istekte
+  derlenir; doğrulama hiçbir zaman eski şemayla yapılmaz.
+
+**Çalışan örnek:** `custom-assets.example/` içinde `SAMPLE_VOUCHER` tanımı, ortak tiplerini göreli
+yolla import eden küçük bir XSD seti (`custom/sample/`) ve uydurma verili bir örnek belge bulunur.
+Bunlar mekanizmayı göstermek için yazılmıştır, herhangi bir resmi standarda karşılık gelmez.
+Dizin asset dizini olarak verildiğinde örnek belge doğrudan doğrulanır; tanımdaki `UBLTR_MAIN`
+Schematron adımı için UBL-TR paketi (GİB sync) yüklü olmalıdır.
+
+### Özel Asset'leri Dağıtma
+
+Özel belge türleri, kendi varsayılan XSLT şablonlarınız (`default_transformers/`), profiller ve
+filigran stili (`watermark.css`) servis imajının parçası değildir; servisi çalıştıran taraf sağlar.
+Bu dosyalar asset dizinine şu yollarla gelebilir:
+
+| Ne zaman | Yöntem | Not |
+|---|---|---|
+| Açılışta | Volume / bind mount (asset dizininin kendisi) | En basit yol; dizin GİB sync için yazılabilir olmalı |
+| Açılışta | `XSLT_ASSETS_SEED_PATH` + salt-okunur kaynak (Kubernetes ConfigMap/Secret, read-only volume) | Seed içeriği her açılışta asset dizinine kopyalanır (üzerine yazar); seed'de olmayan dosyalara dokunulmaz. ConfigMap'in `..data` bağlantıları desteklenir |
+| Açılışta | Kendi imajınız: `FROM` bu imaj + `COPY ozel-assetler /opt/xslt-seed` + `ENV XSLT_ASSETS_SEED_PATH=/opt/xslt-seed` | Özel dosyalar kendi (özel) registry'nizde kalır; asset volume'u kalıcı olsa da imaj güncellemesi dosyaları yeniler |
+| Açılışta | Init container / sidecar (özel depodan çekip asset dizinine yazar) | Orkestratöre bağlı; seed yoluyla da birleştirilebilir |
+| Sonradan | Dosyayı asset dizinine bırakmak | Dosya izleyici değişikliği algılar ve yeniden yükler (`xslt.assets.watch-enabled`) |
+| Sonradan | `POST /v1/admin/assets/reload` | İzleyici kapalıysa veya dosyalar başka yoldan güncellendiyse |
+| Sonradan | `PUT /v1/admin/default-xslt/{transformType}` | Yalnız varsayılan XSLT şablonları için |
+
+Seed ile gelen dosyalar seed kaynağında değiştirilmelidir. Bu dosyalara (ör. `validation-profiles.yml`
+ya da bir varsayılan şablon) admin API veya yönetim arayüzüyle yapılan düzenlemeler kaydedilir ama
+sonraki açılışta seed'deki sürümle değiştirilir; servis bunu değişen her dosya için bir uyarı loguyla bildirir.
+
+GİB otomatik ilk sync'i yalnızca GİB paketlerinin yazıldığı `validator/` dizini boşken çalışır; açılışta
+konan özel dosyalar ilk sync'i engellemez. Özel XSD'leri `validator/` altına koymayın: hem ilk sync
+kararını etkiler hem de ilgili paketin sync'i o dizini silip yeniden yazar.
+
+Bazı paketler `default_transformers/` altına sabit adla şablon yazar (`eDovizAlim_Base.xslt`,
+`eDovizSatim_Base.xslt`, `eDekont_Base.xslt`, `eGiderPusulasi_Base.xslt`). Otomatik ilk sync bu
+dosyalar zaten varsa (kendi koyduğunuz ya da seed ile gelen) üzerine yazmaz; elle tetiklenen sync
+(`POST /v1/admin/packages/sync`) GİB'in kopyasını yazar. Ağ erişimi olmayan ve `validator/` dizini boş
+kurulumlarda (örn. yalnız dönüşüm için kullanılanlar) her açılıştaki sync denemesini kapatmak için
+`VALIDATION_ASSETS_GIB_AUTO_SYNC=false` verin. `validator/` dizini boş, asset dizini salt-okunur ve ağ
+erişimi olan kurulumlarda ise paketler her açılışta indirilir, yazma başarısız olur; çözüm aynıdır.
+
+## Filigran
+
+`watermarkText` verilen dönüşümlerde HTML'e belgenin tamamını kaplayan bir filigran katmanı eklenir. Katman ekranda belgeyle birlikte kayar; yazdırmada ve Chromium tabanlı PDF motorlarında her sayfaya basılır.
+
+| Parametre | Env Variable | Varsayılan | Açıklama |
+|-----------|-------------|------------|----------|
+| `xslt.watermark.count` | `XSLT_WATERMARK_COUNT` | `3` | Satır başına filigran metni |
+| `xslt.watermark.rows` | `XSLT_WATERMARK_ROWS` | `200` | Satır sayısı (1–1000, 300 px arayla) |
+
+**Görünümü özelleştirme:** asset dizininin köküne `watermark.css` koyun. Dosya dahili stilden sonra eklenir; aynı seçicileri `!important` ile yazarak renk, boyut, açı ve aralığı değiştirirsiniz. Dosya açılışta okunur. Servis çalışırken eklenen ya da değiştirilen dosya; dosya izleyiciyle, yönetim panelindeki *Asset Reload* kartıyla veya `POST /v1/admin/assets/reload` ile uygulanır.
+
+```css
+/* custom-assets/watermark.css */
+#xslt-watermark > div > div {
+    color: rgba(0, 0, 160, 0.25) !important;
+    font-size: 40px !important;
+}
+```
+
+Seçiciler, tarifler, kurallar ve sorun giderme için: **[Filigran Kullanım Kılavuzu](docs/filigran.md)**. Yorumlu örnek dosya: [`custom-assets.example/watermark.css.example`](custom-assets.example/watermark.css.example).
 
 ## Konfigürasyon
 
@@ -571,12 +683,102 @@ custom-assets/
 
 > **Uyarı:** Varsayılan admin parolası `changeme`'dir. Production ortamında mutlaka `XSLT_ADMIN_PASSWORD` ile değiştirin.
 
+### Okunabilir Dizinler (XSLT Sandbox)
+
+XSLT dönüşümleri ve Schematron doğrulaması varsayılan olarak hiçbir dosyayı, ortam değişkenini ve ağ kaynağını okuyamaz. Varsayılan şablonların ya da özel Schematron kurallarının ortak dosyalara (kod listeleri, paylaşılan XSLT modülleri, logolar) ihtiyacı varsa, bunları okunabilir bir dizine koyup dizini başlangıçta açabilirsiniz:
+
+| Parametre | Env Variable | Varsayılan | Açıklama |
+|-----------|-------------|------------|----------|
+| `xslt.sandbox.resource-dirs` | `XSLT_SANDBOX_RESOURCE_DIRS` | (boş) | Okunabilir mutlak dizinler, virgülle ayrılmış |
+
+```bash
+docker run -p 8080:8080 \
+  -v $(pwd)/xslt-resources:/opt/xslt-resources:ro \
+  -e XSLT_SANDBOX_RESOURCE_DIRS=/opt/xslt-resources \
+  mersel-xslt-service
+```
+
+```xml
+<!-- Varsayılan şablonda ya da Schematron kuralında -->
+<xsl:include href="file:///opt/xslt-resources/ortak-bolumler.xsl"/>
+<xsl:value-of select="doc('file:///opt/xslt-resources/kodlar.xml')//kod[@id = $kod]"/>
+```
+
+- **Kapsam:** Yalnızca operatörün yönettiği içerik: varsayılan XSLT şablonları ve Schematron (yönetici API'si ya da profillerle eklenen özel kurallar dahil). `/v1/transform` ile gönderilen XSLT ve belgeye gömülü XSLT her zaman tam kısıtlı çalışır.
+- **Açılan:** Dizinin altındaki var olan dosyalar mutlak `file:` URI'siyle `doc()`, `document()`, `doc-available()`, `unparsed-text*()`, `json-doc()` ve `xsl:include`/`xsl:import` ile okunabilir. Yol, `..` ve sembolik bağlar çözüldükten sonra dizinin içinde kalmalıdır; dosya bu gerçek yoldan açılır. Şablonlar ve kurallar dosya konumu olmadan derlendiği için göreli URI'ler (ör. `doc('kodlar.xml')`) çalışmaz.
+- **Kapalı kalan:** Dizin dışındaki dosyalar, ağ, dizin listeleme (`collection()`, `uri-collection()`), dosya yazma (`xsl:result-document`), ortam değişkenleri ve JVM özellikleri. Okunan dosyalardaki harici DTD/entity'ler çözülmez.
+- **Ne zaman uygulanır:** Ayar yalnızca başlangıçta okunur; yönetici API'si değiştiremez. Göreli yol ya da kök dizin (köke giden sembolik bağ dahil) verilirse uygulama başlamaz. Dizine sonradan eklenen dosyalar yeniden başlatmadan okunur; dizin başlangıçta yoksa oluşturulduğunda kullanılır.
+- **Ortam değişkeni gerekiyorsa:** Değeri başlangıçta (ör. entrypoint betiğinde) bu dizine bir XML dosyası olarak yazın ve şablondan `doc()` ile okuyun.
+
+> **Güvenlik:** Dizine yalnızca gizli olmayan dosyalar koyun ve salt okunur bağlayın. Dizindeki her dosya, yönetici API'siyle yüklenen şablonlar ve kurallar tarafından okunabilir.
+
+### Güvenlik Olayları ve Slack Bildirimi
+
+Servisin engellediği her davranış bir güvenlik olayı olarak kaydedilir. Log ve metrik her zaman açıktır; webhook adresi verilirse olaylar Slack'e de gönderilir.
+
+```bash
+docker run -p 8080:8080 \
+  -e XSLT_SECURITY_SLACK_WEBHOOK_URL=https://hooks.slack.com/services/... \
+  -e XSLT_SECURITY_SLACK_LABEL=prod \
+  mersel-xslt-service
+```
+
+| Parametre | Env Variable | Varsayılan | Açıklama |
+|-----------|-------------|------------|----------|
+| `xslt.security.slack.webhook-url` | `XSLT_SECURITY_SLACK_WEBHOOK_URL` | (boş) | Slack incoming webhook adresi (`https`). Boşsa Slack kapalıdır. Gizli bilgidir: Secret olarak verin |
+| `xslt.security.slack.min-severity` | `XSLT_SECURITY_SLACK_MIN_SEVERITY` | `LOW` | Gönderilecek en düşük seviye: `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`. `OFF`: yalnız `include` listesi gönderilir |
+| `xslt.security.slack.include` | `XSLT_SECURITY_SLACK_INCLUDE` | (boş) | Seviyesine bakılmadan gönderilecek konu ya da olay türleri, virgülle ayrılmış |
+| `xslt.security.slack.exclude` | `XSLT_SECURITY_SLACK_EXCLUDE` | (boş) | Hiç gönderilmeyecek konu ya da olay türleri; `include`'a üstün gelir |
+| `xslt.security.slack.label` | `XSLT_SECURITY_SLACK_LABEL` | (boş) | Mesajda görünen ortam adı |
+| `xslt.security.slack.repeat-interval` | `XSLT_SECURITY_SLACK_REPEAT_INTERVAL` | `5m` | Aynı olayın tekrarları için ilk özet aralığı |
+
+**Olay türleri**
+
+| Seviye | Konu | Olay türü | Ne oldu |
+|--------|------|-----------|---------|
+| `CRITICAL` | `TEMPLATE` | `JAVA_CODE` | Şablon Java sınıfı yüklemeye ya da çağırmaya çalıştı |
+| `CRITICAL` | `TRAFFIC` | `REPEATED_ATTEMPTS` | Aynı IP'den 10 dakikada 5 farklı yüksek seviye deneme geldi |
+| `HIGH` | `TEMPLATE` | `FILE_READ`, `NETWORK_ACCESS`, `FILE_WRITE` | Şablon dosya okumaya, ağa çıkmaya ya da dosya yazmaya çalıştı |
+| `HIGH` | `TEMPLATE` | `FORBIDDEN_FUNCTION` | `transform()`, `load-xquery-module()` ya da `saxon:doc()` çağrıldı |
+| `HIGH` | `XML` | `XXE`, `ENTITY_BOMB` | XML içinden harici kaynak okuma ya da entity bombası |
+| `HIGH` | `ADMIN` | `PATH_TRAVERSAL`, `ADMIN_LOGIN_LOCKED` | Asset dizini dışına çıkan yol; art arda hatalı girişle kilitlenen hesap |
+| `MEDIUM` | `TEMPLATE` | `ENVIRONMENT_READ`, `JVM_PROPERTY_READ` | Şablon ortam değişkeni ya da JVM özelliği okumaya çalıştı |
+| `MEDIUM` | `ADMIN` | `ADMIN_LOGIN_FAILED` | Hatalı yönetici girişi |
+| `LOW` | `HTML` | `EXTERNAL_SCRIPT`, `SCRIPT_API`, `ACTIVE_HTML` | Üretilen HTML'den script, ağ çağrısı, `iframe`, `onclick` vb. çıkarıldı |
+| `LOW` | `XML` | `UNKNOWN_DTD`, `DOCTYPE_REJECTED` | Tanınmayan DTD ya da DOCTYPE içeren belge |
+| `LOW` | `TEMPLATE` | `UNRESOLVED_RESOURCE` | Şablon göreli adla başka bir dosya istedi (ör. eksik `xsl:import`) |
+| `LOW` | `ADMIN` | `ADMIN_UNAUTHORIZED` | Token'sız ya da süresi dolmuş token'la yönetici isteği |
+| `LOW` | `TRAFFIC` | `RATE_LIMITED` | İstek sınırı aşıldı (dakikada bir kez kaydedilir) |
+
+`include` ve `exclude` konu ya da olay türü adı alır; büyük/küçük harf fark etmez. Slack'e gidecek türler açılışta log'a yazılır, tanınmayan adlar uyarıyla atlanır. Örnekler:
+
+```bash
+# Yalnız ciddi denemeler, bir de yönetici girişiyle ilgili her şey
+XSLT_SECURITY_SLACK_MIN_SEVERITY=HIGH
+XSLT_SECURITY_SLACK_INCLUDE=admin
+
+# HTML temizliği ve istek sınırı dışında her şey
+XSLT_SECURITY_SLACK_EXCLUDE=html,RATE_LIMITED
+
+# Yalnız seçilenler
+XSLT_SECURITY_SLACK_MIN_SEVERITY=OFF
+XSLT_SECURITY_SLACK_INCLUDE=JAVA_CODE,XXE,REPEATED_ATTEMPTS
+```
+
+- **Mesajda ne var:** Engellenen hedef, şablonun kaynağı ve SHA-256'sı, uç, istemci IP'si ve bağlantı adresi, proxy başlıkları (`X-Forwarded-For` vb.), `X-Request-Id`/`X-Correlation-Id` (yoksa üretilen numara), User-Agent, Origin/Referer, belgenin dosya adı, boyutu, SHA-256'sı, ETTN'si ve numarası, sonuç, yanıt kodu ve süre. Aynı bilgiler log'dadır.
+- **Ne yok:** Parola, token, çerez, belgenin alıcı/satıcı/tutar bilgileri. Olayda geçen ağ adreslerinin sorgu değerleri ve kullanıcı bilgisi gizlenir.
+- **Gerçek istemci IP'si:** Servis bir reverse proxy arkasındaysa `XSLT_RATE_LIMIT_BEHIND_PROXY=true` verin; yoksa IP olarak proxy'nin adresi görünür ve art arda deneme tespiti bütün istemcileri tek adres sayar. Proxy başlıkları her durumda ham haliyle de yazılır.
+- **Tekrarlar:** Bir olay (tür + hedef) ilk görüldüğünde birkaç saniye içinde bildirilir. Sürdükçe sayılır ve özet olarak gönderilir; özet aralığı her seferinde dört katına çıkar, en çok 1 saat (`LOW` için 24 saat) olur. Log'daki kayıtlar özetlenmez.
+- **Slack'e ulaşılamazsa:** İstekler etkilenmez; bildirimler bekletilip yeniden denenir. Bekleyenler bellektedir, servis kapanırken gönderilemezse yalnız log'da kalır.
+- **Metrikler:** `xslt_security_events_total{type,severity}` ve `xslt_security_alerts_total{result="sent|retry|rejected"}`.
+- **Kurulumu denemek için:** Yönetim arayüzünde yanlış parolayla giriş yapın; kanala `ADMIN_LOGIN_FAILED` bildirimi düşmelidir.
+
 ### GİB Paket Sync
 
 | Parametre | Env Variable | Varsayılan | Açıklama |
 |-----------|-------------|------------|----------|
 | `validation-assets.gib.sync.enabled` | `VALIDATION_ASSETS_GIB_SYNC_ENABLED` | `true` | Sync özelliğini aç/kapa |
-| `validation-assets.gib.sync.auto-sync-on-startup` | `VALIDATION_ASSETS_GIB_AUTO_SYNC` | `true` | İlk kurulumda (asset dizini boşken) otomatik sync |
+| `validation-assets.gib.sync.auto-sync-on-startup` | `VALIDATION_ASSETS_GIB_AUTO_SYNC` | `true` | İlk kurulumda (`validator/` dizini boşken) otomatik sync |
 | `validation-assets.gib.sync.target-path` | `VALIDATION_ASSETS_GIB_SYNC_PATH` | (boş) | İndirilen dosyaların hedef dizini |
 | `validation-assets.gib.sync.package-urls.<paket-id>` | `GIB_PACKAGE_URL_<PAKET-ID>` | (boş) | Paket bazlı kalıcı indirme URL override'ı |
 | `validation-assets.gib.sync.connect-timeout-ms` | — | `10000` | HTTP bağlantı zaman aşımı (ms) |
@@ -606,6 +808,7 @@ custom-assets/
 | **Admin Şifre Reddi** | Varsayılan `changeme` parolası kabul edilmez |
 | **Springdoc Kapatma** | Swagger/Scalar UI production'da devre dışı |
 | **Log Seviyesi** | Root: `WARN`, uygulama: `INFO` |
+| **Log Biçimi** | Satır başına bir JSON nesnesi; hata izi `exception` alanındadır |
 
 ```bash
 docker run -p 8080:8080 \
@@ -715,6 +918,7 @@ MERSEL.Services.XsltService/
 ├── xslt-web-ui/                   # React + TailwindCSS + shadcn/ui
 ├── clients/dotnet-client/         # .NET İstemci SDK (NuGet)
 ├── custom-assets.example/         # External override örnek yapısı
+├── docs/                          # Kılavuzlar (filigran) ve ekran görüntüleri
 ├── monitoring/                    # Prometheus + Grafana
 ├── .github/workflows/             # CI/CD
 ├── Dockerfile

@@ -1,5 +1,7 @@
 package io.mersel.services.xslt.web.config;
 
+import io.mersel.services.xslt.infrastructure.security.SecurityEventType;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import io.mersel.services.xslt.web.dto.ErrorResponse;
 import io.mersel.services.xslt.web.infrastructure.JsonResponseWriter;
 import jakarta.servlet.http.HttpServletRequest;
@@ -50,10 +52,13 @@ public class AdminAuthInterceptor implements HandlerInterceptor {
             String username = authService.validateToken(token);
             if (username != null) {
                 request.setAttribute("adminUsername", username);
+                SecurityEvents.detail("Yönetici", () -> username);
                 return true;
             }
         }
 
+        SecurityEvents.report(SecurityEventType.ADMIN_UNAUTHORIZED, request.getMethod() + " " + request.getRequestURI()
+                + (authHeader == null ? " (token yok)" : " (token geçersiz ya da süresi dolmuş)"));
         JsonResponseWriter.write(response, HttpStatus.UNAUTHORIZED.value(),
                 new ErrorResponse("Unauthorized", "Geçerli bir token gereklidir. POST /v1/auth/login ile giriş yapın."));
         return false;
