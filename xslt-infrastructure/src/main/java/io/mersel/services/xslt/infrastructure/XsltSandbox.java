@@ -18,6 +18,7 @@ import net.sf.saxon.lib.ResourceRequest;
 import net.sf.saxon.lib.ResourceResolver;
 import net.sf.saxon.lib.SourceResolver;
 import net.sf.saxon.om.NamespaceUri;
+import net.sf.saxon.lib.StandardErrorReporter;
 import net.sf.saxon.lib.StandardUnparsedTextResolver;
 import net.sf.saxon.om.StructuredQName;
 import net.sf.saxon.s9api.Processor;
@@ -206,7 +207,19 @@ final class XsltSandbox {
     static XsltCompiler newCompiler(Processor processor) {
         var compiler = processor.newXsltCompiler();
         compiler.setResourceResolver(gateOf(processor.getUnderlyingConfiguration()));
+        compiler.setErrorReporter(newErrorReporter(processor.getUnderlyingConfiguration()));
         return compiler;
+    }
+
+    /**
+     * Her derlemede yenisi kullanılır. Saxon'un varsayılanı bütün derlemelerin paylaştığı tek bir nesnedir:
+     * bozuk bir XSLT'nin hata metni oradaki "son hata"dan okunduğu için eşzamanlı isteklerde başka bir
+     * isteğin hatası dönebiliyor, bin hatadan sonra da bütün mesajlar "Too many errors reported" oluyordu.
+     */
+    private static StandardErrorReporter newErrorReporter(Configuration config) {
+        var reporter = new StandardErrorReporter();
+        reporter.setLogger(config.getLogger());
+        return reporter;
     }
 
     /**
