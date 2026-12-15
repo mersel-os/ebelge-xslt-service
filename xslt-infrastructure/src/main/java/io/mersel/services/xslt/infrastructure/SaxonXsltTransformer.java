@@ -8,6 +8,7 @@ import io.mersel.services.xslt.application.models.SanitizationResult;
 import io.mersel.services.xslt.application.models.TransformRequest;
 import io.mersel.services.xslt.application.models.TransformResult;
 import io.mersel.services.xslt.infrastructure.diagnostics.XsltMetrics;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import net.sf.saxon.s9api.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +37,9 @@ import java.util.*;
 public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
 
     private static final Logger log = LoggerFactory.getLogger(SaxonXsltTransformer.class);
+
+    /** Güvenlik olaylarında varsayılan şablonların adı. */
+    private static final String DEFAULT_TEMPLATE = "varsayılan şablon ";
 
     private final AssetManager assetManager;
     private final WatermarkService watermarkService;
@@ -107,7 +111,8 @@ public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
         for (var entry : TRANSFORM_XSL_MAP.entrySet()) {
             try {
                 if (assetManager.assetExists(entry.getValue())) {
-                    try (var is = assetManager.getAssetStream(entry.getValue())) {
+                    try (var scope = SecurityEvents.openTemplate(DEFAULT_TEMPLATE + entry.getValue());
+                         var is = assetManager.getAssetStream(entry.getValue())) {
                         var executable = compiler.compile(XsltSandbox.secureStylesheetSource(is));
                         newCache.put(entry.getKey(), executable);
                         log.debug("  {} XSLT şablonu derlendi", entry.getKey());
@@ -159,7 +164,7 @@ public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
         // ───────────────────────────────────────────────────────────────
 
         if (request.getTransformer() != null && request.getTransformer().length > 0) {
-            try {
+            try (var scope = SecurityEvents.openTemplate("istekle gönderilen XSLT", request.getTransformer())) {
                 htmlContent = transformWithCustomXslt(request.getDocument(), request.getTransformer());
                 log.info("Kullanıcının yüklediği XSLT ile dönüşüm başarılı");
             } catch (Exception e) {
@@ -173,7 +178,7 @@ public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
             byte[] embeddedXslt = embeddedXsltExtractor.extract(request.getDocument());
 
             if (embeddedXslt != null && embeddedXslt.length > 0) {
-                try {
+                try (var scope = SecurityEvents.openTemplate("belgeye gömülü XSLT", embeddedXslt)) {
                     htmlContent = transformWithCustomXslt(request.getDocument(), embeddedXslt);
                     embeddedXsltUsed = true;
                     log.info("Belgeden çıkarılan gömülü XSLT ile dönüşüm başarılı");
@@ -236,7 +241,7 @@ public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
                     "Desteklenmeyen dönüşüm tipi veya XSLT yüklü değil: " + transformType);
         }
 
-        try {
+        try (var scope = SecurityEvents.openTemplate(DEFAULT_TEMPLATE + TRANSFORM_XSL_MAP.get(transformType))) {
             var transformer = XsltSandbox.load(executable);
             var outputStream = new ByteArrayOutputStream();
             var serializer = templateProcessor.newSerializer(outputStream);

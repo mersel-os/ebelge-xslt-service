@@ -3,6 +3,8 @@ package io.mersel.services.xslt.infrastructure;
 import io.mersel.services.xslt.application.enums.DocumentType;
 import io.mersel.services.xslt.application.interfaces.DocumentTypeDetectionException;
 import io.mersel.services.xslt.application.interfaces.IDocumentTypeDetector;
+import io.mersel.services.xslt.infrastructure.security.SecurityEventType;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -13,7 +15,9 @@ import org.xml.sax.helpers.DefaultHandler;
 import javax.xml.parsers.SAXParser;
 import javax.xml.parsers.SAXParserFactory;
 import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * SAX tabanlı XML belge türü tespit implementasyonu.
@@ -36,6 +40,10 @@ import java.util.Map;
 public class DocumentTypeDetector implements IDocumentTypeDetector {
 
     private static final Logger log = LoggerFactory.getLogger(DocumentTypeDetector.class);
+
+    /** Harici entity bildirimi; grup: adres. */
+    private static final Pattern EXTERNAL_ENTITY = Pattern.compile(
+            "<!ENTITY\\s++(?:%\\s++)?+\\S++\\s++(?:SYSTEM|PUBLIC\\s++(?:\"[^\"]*+\"|'[^']*+'))\\s++[\"']([^\"']*+)");
 
     // ── Namespace sabitleri ──
     private static final String NS_EDEFTER = "http://www.edefter.gov.tr";
@@ -122,7 +130,22 @@ public class DocumentTypeDetector implements IDocumentTypeDetector {
         } catch (DocumentTypeDetectionException e) {
             throw e;
         } catch (Exception e) {
+            reportIfDoctype(e, xmlContent);
             throw new DocumentTypeDetectionException("XML parse hatası: " + e.getMessage(), e);
+        }
+    }
+
+    /** DOCTYPE yüzünden reddedilen belgeyi kaydeder; harici entity bildiriyorsa XXE denemesi sayılır. */
+    private static void reportIfDoctype(Exception e, byte[] xmlContent) {
+        if (e.getMessage() == null || !e.getMessage().contains("disallow-doctype-decl")) {
+            return;
+        }
+        String prolog = new String(xmlContent, 0, Math.min(xmlContent.length, 64 * 1024), StandardCharsets.ISO_8859_1);
+        var entity = EXTERNAL_ENTITY.matcher(prolog);
+        if (entity.find()) {
+            SecurityEvents.report(SecurityEventType.XXE, entity.group(1));
+        } else {
+            SecurityEvents.report(SecurityEventType.DOCTYPE_REJECTED, "<!DOCTYPE>");
         }
     }
 

@@ -9,6 +9,8 @@ import io.mersel.services.xslt.application.models.GibPackageDefinition.FileExtra
 import io.mersel.services.xslt.application.models.PackageSyncResult;
 import io.mersel.services.xslt.infrastructure.config.GibSyncProperties;
 import io.mersel.services.xslt.infrastructure.diagnostics.XsltMetrics;
+import io.mersel.services.xslt.infrastructure.security.SecurityEventType;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -725,6 +727,7 @@ public class GibPackageSyncService implements IGibPackageSyncService {
         Path entryPath = tempDir.resolve(entryName).normalize();
         if (!entryPath.startsWith(tempDir)) {
             log.warn("  {} entry path traversal engellendi: {}", format, entryName);
+            SecurityEvents.report(SecurityEventType.PATH_TRAVERSAL, entryName);
             return null;
         }
         return entryPath;

@@ -14,11 +14,11 @@ import java.nio.file.Files;
  * Altyapı katmanı Spring yapılandırması.
  * <p>
  * Bu katmandaki tüm bileşenleri (Saxon, JAXP, Metrics) otomatik tarar.
- * GİB sync ve XSLT sandbox yapılandırma özelliklerini etkinleştirir.
+ * GİB sync, XSLT sandbox ve güvenlik bildirimi yapılandırma özelliklerini etkinleştirir.
  */
 @Configuration
 @ComponentScan(basePackages = "io.mersel.services.xslt.infrastructure")
-@EnableConfigurationProperties({GibSyncProperties.class, XsltSandboxProperties.class})
+@EnableConfigurationProperties({GibSyncProperties.class, XsltSandboxProperties.class, SecurityAlertProperties.class})
 public class InfrastructureConfig {
 
     private static final Logger log = LoggerFactory.getLogger(InfrastructureConfig.class);
