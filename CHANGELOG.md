@@ -4,6 +4,8 @@ Bu proje [Semantic Versioning](https://semver.org/) kurallarını takip eder.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-15
+
 ### Eklenen
 
 - Özel belge türleri: servisin yerleşik olarak tanımadığı kök elementler kod değiştirmeden doğrulanabilir. Asset dizinindeki `custom-document-types.yml` her tanım için kök namespace + yerel ad, asset dizinine göreli ana XSD ve opsiyonel olarak yerleşik bir Schematron tipi alır. Yerleşik tespit önceliklidir; tanınmayan kök bir tanımla eşleşirse `/v1/validate` tanımın XSD'si ve Schematron'u ile doğrular, `detectedDocumentType` tanımın `id` değeridir. Ana XSD'nin göreceli `xs:import`/`xs:include`'ları kendi konumuna göre çözülür; profillerdeki `scope` ve `xsd-overrides` anahtarları tanım adıyla çalışır. Tanımlar `Custom Document Types` adıyla hot-reload'a katılır ve XSD derlemesinden önce yüklenir; hatalı tanımlar (geçersiz ad, yerleşik adla çakışma, aynı kök, kökü yerleşik tespitin zaten tanıdığı — ör. UBL-TR `Invoice` ya da e-Arşiv namespace'indeki herhangi bir kök — ve bu yüzden hiç uygulanmayacak tanım, asset dizini dışına çıkan yol, bilinmeyen alan veya Schematron tipi) raporlanıp atlanır. Dosya okunamazsa ya da yapısı hatalıysa (kök eşleme değil, `document-types` liste değil) reload `FAILED` döner ve önceki tanımlar korunur. Reload sırasında tanımlar XSD'lerden önce yayımlandığı için yeni eklenen ya da değişen bir tanım, XSD bileşeni bitmeden gelen istekte bir kez anında derlenir; doğrulama eski şemayla ya da "şema yüklenemedi" hatasıyla yapılmaz
