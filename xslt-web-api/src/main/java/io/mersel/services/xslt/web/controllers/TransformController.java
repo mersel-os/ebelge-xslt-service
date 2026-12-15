@@ -6,8 +6,10 @@ import io.mersel.services.xslt.application.interfaces.IXsltTransformer.Transform
 import io.mersel.services.xslt.application.models.TransformRequest;
 import io.mersel.services.xslt.application.models.TransformResult;
 import io.mersel.services.xslt.infrastructure.diagnostics.XsltMetrics;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import io.mersel.services.xslt.web.dto.TransformRequestDto;
 import io.mersel.services.xslt.web.infrastructure.HeaderValueSanitizer;
+import io.mersel.services.xslt.web.infrastructure.SecurityEventDetails;
 import io.mersel.services.xslt.web.infrastructure.XsltHeaders;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.headers.Header;
@@ -152,6 +154,11 @@ public class TransformController {
         log.info("Dönüşüm isteği — Tip: {}, Özel XSLT: {}, Gömülü XSLT: {}, Filigran: {}",
                 transformType, hasCustomXslt, useEmbedded, requestDto.getWatermarkText() != null);
 
+        // ── Güvenlik olayı olursa yazılacak bilgiler ───────────────────
+        SecurityEvents.detail("Dönüşüm tipi", transformType::name);
+        SecurityEventDetails.describeDocument(requestDto.getDocument());
+        SecurityEventDetails.describeFile("XSLT dosyası", requestDto.getTransformer());
+
         // ── İstek modeli oluştur ───────────────────────────────────────
         var request = new TransformRequest();
         request.setTransformType(transformType);
@@ -165,6 +172,10 @@ public class TransformController {
 
         // ── Dönüşüm (TransformException fırlarsa GlobalExceptionHandler yakalar) ──
         TransformResult result = xsltTransformer.transform(request);
+
+        SecurityEvents.detail("Sonuç", () -> result.isDefaultXslUsed()
+                ? "HTML varsayılan şablonla üretildi" + (result.getCustomXsltError() != null ? ", gönderilen şablon reddedildi" : "")
+                : result.isEmbeddedXsltUsed() ? "HTML gömülü şablonla üretildi" : "HTML gönderilen şablonla üretildi");
 
         int outputSize = result.getHtmlContent() != null ? result.getHtmlContent().length : 0;
         xsltMetrics.recordTransform(

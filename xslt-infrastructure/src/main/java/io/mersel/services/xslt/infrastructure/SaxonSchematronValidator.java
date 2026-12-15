@@ -7,6 +7,7 @@ import io.mersel.services.xslt.application.interfaces.ReloadResult;
 import io.mersel.services.xslt.application.models.SchematronCustomAssertion;
 import io.mersel.services.xslt.application.models.SchematronError;
 import io.mersel.services.xslt.infrastructure.diagnostics.XsltMetrics;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import net.sf.saxon.s9api.*;
@@ -69,6 +70,9 @@ public class SaxonSchematronValidator implements ISchematronValidator, Reloadabl
     private static final Logger log = LoggerFactory.getLogger(SaxonSchematronValidator.class);
 
     private static final String SCHEMATRON_NS = "http://purl.oclc.org/dsdl/schematron";
+
+    /** Güvenlik olaylarında Schematron kurallarının adı. */
+    private static final String SCHEMATRON = "Schematron ";
 
     private final AssetManager assetManager;
     private final SchematronRuntimeCompiler runtimeCompiler;
@@ -214,7 +218,7 @@ public class SaxonSchematronValidator implements ISchematronValidator, Reloadabl
         //    sch:include çözümlemesi için dosya disk üzerinde olmalı (resolve-uri + document() gereksinimi)
         //    Global kurallar varsa derleme öncesi enjekte edilir
         for (var entry : SOURCE_XML_MAP.entrySet()) {
-            try {
+            try (var scope = SecurityEvents.openTemplate(SCHEMATRON + entry.getKey())) {
                 if (assetManager.assetExists(entry.getValue())) {
                     var sourceFile = assetManager.resolveAssetOnDisk(entry.getValue());
                     List<SchematronCustomAssertion> globalRulesForType = currentGlobalRules.getOrDefault(entry.getKey(), List.of());
@@ -251,7 +255,7 @@ public class SaxonSchematronValidator implements ISchematronValidator, Reloadabl
         //    Disk üzerinden derleme — sch:include olsa bile çözümlenir
         //    Global kurallar varsa derleme öncesi enjekte edilir
         for (var entry : SOURCE_SCH_MAP.entrySet()) {
-            try {
+            try (var scope = SecurityEvents.openTemplate(SCHEMATRON + entry.getKey())) {
                 if (assetManager.assetExists(entry.getValue())) {
                     var sourceFile = assetManager.resolveAssetOnDisk(entry.getValue());
                     List<SchematronCustomAssertion> globalRulesForType = currentGlobalRules.getOrDefault(entry.getKey(), List.of());
@@ -290,7 +294,7 @@ public class SaxonSchematronValidator implements ISchematronValidator, Reloadabl
 
         // 3. Pre-compiled XSL'leri doğrudan yükle
         for (var entry : PRECOMPILED_XSL_MAP.entrySet()) {
-            try {
+            try (var scope = SecurityEvents.openTemplate(SCHEMATRON + entry.getKey())) {
                 if (assetManager.assetExists(entry.getValue())) {
                     try (var is = assetManager.getAssetStream(entry.getValue())) {
                         var executable = compiler.compile(XsltSandbox.secureStylesheetSource(is));
@@ -349,7 +353,8 @@ public class SaxonSchematronValidator implements ISchematronValidator, Reloadabl
         long startTime = System.currentTimeMillis();
         List<SchematronError> errors = new ArrayList<>();
 
-        try {
+        try (var scope = SecurityEvents.openTemplate(
+                SCHEMATRON + schematronType + (profileName != null ? " (profil: " + profileName + ")" : ""))) {
             XsltExecutable executable;
             if (customRules != null && !customRules.isEmpty() && profileName != null) {
                 executable = getOrCompileCustomSchematron(schematronType, customRules, profileName);

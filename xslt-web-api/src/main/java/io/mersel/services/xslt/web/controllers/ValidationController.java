@@ -18,7 +18,9 @@ import io.mersel.services.xslt.application.models.ValidationResponse;
 import io.mersel.services.xslt.application.models.XsdOverride;
 import io.mersel.services.xslt.application.models.XsltServiceResponse;
 import io.mersel.services.xslt.infrastructure.diagnostics.XsltMetrics;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import io.mersel.services.xslt.web.dto.ValidationRequestDto;
+import io.mersel.services.xslt.web.infrastructure.SecurityEventDetails;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.slf4j.Logger;
@@ -109,6 +111,10 @@ public class ValidationController {
                     "Belge boyutu çok büyük: " + (requestDto.getSource().getSize() / (1024 * 1024))
                             + " MB. Maksimum izin verilen: " + maxValidationSizeMb + " MB"));
         }
+
+        // Güvenlik olayı olursa yazılacak bilgiler
+        SecurityEventDetails.describeDocument(requestDto.getSource());
+        SecurityEvents.detail("Doğrulama profili", requestDto::getProfile);
 
         byte[] source = requestDto.getSource().getBytes();
         var response = new ValidationResponse();

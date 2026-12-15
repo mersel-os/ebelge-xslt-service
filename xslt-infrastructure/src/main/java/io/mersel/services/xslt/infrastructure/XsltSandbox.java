@@ -1,8 +1,17 @@
 package io.mersel.services.xslt.infrastructure;
 
+import io.mersel.services.xslt.infrastructure.security.SecurityEventType;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import net.sf.saxon.Configuration;
+import net.sf.saxon.expr.Expression;
+import net.sf.saxon.expr.StaticContext;
+import net.sf.saxon.expr.XPathContext;
+import net.sf.saxon.functions.AvailableEnvironmentVariables;
+import net.sf.saxon.functions.EnvironmentVariable;
 import net.sf.saxon.functions.FunctionLibrary;
 import net.sf.saxon.functions.FunctionLibraryList;
+import net.sf.saxon.functions.SystemFunction;
+import net.sf.saxon.functions.SystemProperty;
 import net.sf.saxon.functions.registry.BuiltInFunctionSet;
 import net.sf.saxon.functions.registry.UseWhen30FunctionSet;
 import net.sf.saxon.functions.registry.VendorFunctionSetHE;
@@ -17,18 +26,23 @@ import net.sf.saxon.lib.ParseOptions;
 import net.sf.saxon.lib.ResourceRequest;
 import net.sf.saxon.lib.ResourceResolver;
 import net.sf.saxon.lib.SourceResolver;
-import net.sf.saxon.om.NamespaceUri;
 import net.sf.saxon.lib.StandardErrorReporter;
 import net.sf.saxon.lib.StandardUnparsedTextResolver;
+import net.sf.saxon.om.FunctionItem;
+import net.sf.saxon.om.NamespaceUri;
+import net.sf.saxon.om.Sequence;
 import net.sf.saxon.om.StructuredQName;
 import net.sf.saxon.s9api.Processor;
 import net.sf.saxon.s9api.SaxonApiException;
 import net.sf.saxon.s9api.SaxonApiUncheckedException;
+import net.sf.saxon.s9api.XmlProcessingError;
 import net.sf.saxon.s9api.Xslt30Transformer;
 import net.sf.saxon.s9api.XsltCompiler;
 import net.sf.saxon.s9api.XsltExecutable;
 import net.sf.saxon.trans.SymbolicName;
 import net.sf.saxon.trans.XPathException;
+import net.sf.saxon.value.StringValue;
+import org.slf4j.LoggerFactory;
 import org.xml.sax.InputSource;
 import org.xml.sax.XMLReader;
 
@@ -41,9 +55,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * Güvenilmeyen XSLT ve XML ile çalışan Saxon dönüşümleri için sandbox.
@@ -95,6 +111,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * düzeyindeki aynı kapıdan geçer ve izinli dosyayı kapı, kontrol ettiği gerçek yoldan kendisi açar.
  * Dizin dışındaki dosyalar, ağ, dizin listeleme ve yazma yine kapalıdır. Politika yalnızca operatörün yönettiği içeriği (varsayılan şablonlar, Schematron)
  * derleyen işlemcilere verilir.
+ * <p>
+ * Her engel, uygulandığı yerde {@link SecurityEvents} ile kaydedilir.
  */
 final class XsltSandbox {
 
@@ -190,6 +208,7 @@ final class XsltSandbox {
             throw blocked(String.valueOf(collectionUri));
         });
         config.setDynamicLoader(new SandboxDynamicLoader(config.getDynamicLoader()));
+        config.setLogger(new SandboxLogger());
 
         ParseOptions parseOptions = config.getParseOptions();
         for (var feature : SECURE_PARSER_FEATURES.entrySet()) {
@@ -207,19 +226,8 @@ final class XsltSandbox {
     static XsltCompiler newCompiler(Processor processor) {
         var compiler = processor.newXsltCompiler();
         compiler.setResourceResolver(gateOf(processor.getUnderlyingConfiguration()));
-        compiler.setErrorReporter(newErrorReporter(processor.getUnderlyingConfiguration()));
+        compiler.setErrorReporter(new CompileErrorReporter(processor.getUnderlyingConfiguration()));
         return compiler;
-    }
-
-    /**
-     * Her derlemede yenisi kullanılır. Saxon'un varsayılanı bütün derlemelerin paylaştığı tek bir nesnedir:
-     * bozuk bir XSLT'nin hata metni oradaki "son hata"dan okunduğu için eşzamanlı isteklerde başka bir
-     * isteğin hatası dönebiliyor, bin hatadan sonra da bütün mesajlar "Too many errors reported" oluyordu.
-     */
-    private static StandardErrorReporter newErrorReporter(Configuration config) {
-        var reporter = new StandardErrorReporter();
-        reporter.setLogger(config.getLogger());
-        return reporter;
     }
 
     /**
@@ -231,7 +239,8 @@ final class XsltSandbox {
         var transformer = executable.load30();
         transformer.setResourceResolver(gateOf(executable.getProcessor().getUnderlyingConfiguration()));
         transformer.setResultDocumentHandler(uri -> {
-            throw new SaxonApiUncheckedException(new SaxonApiException(blocked(String.valueOf(uri))));
+            SecurityEvents.report(SecurityEventType.FILE_WRITE, String.valueOf(uri));
+            throw new SaxonApiUncheckedException(new SaxonApiException(blockedResource(String.valueOf(uri))));
         });
         return transformer;
     }
@@ -257,7 +266,9 @@ final class XsltSandbox {
     }
 
     private static Source denyResource(ResourceRequest request) throws XPathException {
-        throw blocked(request.uri != null ? request.uri : request.relativeUri);
+        // Şablonun adresi olmadığı için Saxon göreli adı çalışma dizinine göre çözer; olaya şablondaki hali yazılır.
+        SecurityEvents.reportRead(request.relativeUri != null ? request.relativeUri : request.uri);
+        throw blockedResource(request.uri != null ? request.uri : request.relativeUri);
     }
 
     private static ResourceResolver gateOf(Configuration config) {
@@ -341,7 +352,8 @@ final class XsltSandbox {
         try {
             return Files.newInputStream(real);
         } catch (IOException e) {
-            throw blocked(target);
+            // Politikanın izin verdiği dosya açılamadı: güvenlik olayı değil.
+            throw blockedResource(target);
         }
     }
 
@@ -404,6 +416,7 @@ final class XsltSandbox {
             for (FunctionLibrary library : super.makeBuiltInExtensionLibraryList(version).getLibraryList()) {
                 restricted.addFunctionLibrary(library instanceof VendorFunctionSetHE ? VENDOR_FUNCTIONS : library);
             }
+            restricted.addFunctionLibrary(new JavaCallDetector());
             for (String name : UNAVAILABLE_VENDOR_FUNCTIONS) {
                 for (int arity = 0; arity <= MAX_CHECKED_ARITY; arity++) {
                     var function = new SymbolicName.F(new StructuredQName("saxon", NamespaceUri.SAXON, name), arity);
@@ -466,7 +479,21 @@ final class XsltSandbox {
     private static final class RestrictedXslt30FunctionSet extends XSLT30FunctionSet {
         @Override
         public Entry getFunctionDetails(String name, int arity) {
-            return UNAVAILABLE_FUNCTIONS.contains(name) ? null : super.getFunctionDetails(name, arity);
+            return UNAVAILABLE_FUNCTIONS.contains(name)
+                    ? null : ReportingFunctions.replace(name, super.getFunctionDetails(name, arity));
+        }
+
+        @Override
+        public Expression bind(SymbolicName.F name, Expression[] arguments, Map<StructuredQName, Integer> keywords,
+                               StaticContext env, List<String> reasons) throws XPathException {
+            reportIfHidden(name, NamespaceUri.FN, UNAVAILABLE_FUNCTIONS);
+            return super.bind(name, arguments, keywords, env, reasons);
+        }
+
+        @Override
+        public FunctionItem getFunctionItem(SymbolicName.F name, StaticContext env) throws XPathException {
+            reportIfHidden(name, NamespaceUri.FN, UNAVAILABLE_FUNCTIONS);
+            return super.getFunctionItem(name, env);
         }
     }
 
@@ -478,7 +505,21 @@ final class XsltSandbox {
 
         @Override
         public Entry getFunctionDetails(String name, int arity) {
-            return UNAVAILABLE_FUNCTIONS.contains(name) ? null : super.getFunctionDetails(name, arity);
+            return UNAVAILABLE_FUNCTIONS.contains(name)
+                    ? null : ReportingFunctions.replace(name, super.getFunctionDetails(name, arity));
+        }
+
+        @Override
+        public Expression bind(SymbolicName.F name, Expression[] arguments, Map<StructuredQName, Integer> keywords,
+                               StaticContext env, List<String> reasons) throws XPathException {
+            reportIfHidden(name, NamespaceUri.FN, UNAVAILABLE_FUNCTIONS);
+            return super.bind(name, arguments, keywords, env, reasons);
+        }
+
+        @Override
+        public FunctionItem getFunctionItem(SymbolicName.F name, StaticContext env) throws XPathException {
+            reportIfHidden(name, NamespaceUri.FN, UNAVAILABLE_FUNCTIONS);
+            return super.getFunctionItem(name, env);
         }
     }
 
@@ -499,7 +540,24 @@ final class XsltSandbox {
 
         @Override
         public Entry getFunctionDetails(String name, int arity) {
-            return hidden.contains(name) ? null : super.getFunctionDetails(name, arity);
+            if (hidden.contains(name)) {
+                return null;
+            }
+            Entry entry = super.getFunctionDetails(name, arity);
+            return NamespaceUri.FN.equals(getNamespace()) ? ReportingFunctions.replace(name, entry) : entry;
+        }
+
+        @Override
+        public Expression bind(SymbolicName.F name, Expression[] arguments, Map<StructuredQName, Integer> keywords,
+                               StaticContext env, List<String> reasons) throws XPathException {
+            reportIfHidden(name, getNamespace(), hidden);
+            return super.bind(name, arguments, keywords, env, reasons);
+        }
+
+        @Override
+        public FunctionItem getFunctionItem(SymbolicName.F name, StaticContext env) throws XPathException {
+            reportIfHidden(name, getNamespace(), hidden);
+            return super.getFunctionItem(name, env);
         }
 
         @Override
@@ -510,6 +568,177 @@ final class XsltSandbox {
         @Override
         public String getConventionalPrefix() {
             return base.getConventionalPrefix();
+        }
+    }
+
+    /** Çıkarılmış bir fonksiyon çağrılmak istendiğinde kaydeder; {@code function-available()} sorgusu kaydedilmez. */
+    private static void reportIfHidden(SymbolicName.F name, NamespaceUri namespace, Set<String> hidden) {
+        var qName = name.getComponentName();
+        if (qName.hasURI(namespace) && hidden.contains(qName.getLocalPart())) {
+            SecurityEvents.report(SecurityEventType.FORBIDDEN_FUNCTION,
+                    (NamespaceUri.SAXON.equals(namespace) ? "saxon:" : "") + qName.getLocalPart() + "()");
+        }
+    }
+
+    /**
+     * Hiçbir fonksiyon sunmaz; başka kütüphanede bulunamayan Java çağrılarını ({@code java:java.lang.Runtime},
+     * Xalan'ın Java ad alanları) kaydeder. Saxon HE bu çağrıları zaten çalıştırmaz, "fonksiyon yok" hatası verir.
+     */
+    private static final class JavaCallDetector implements FunctionLibrary {
+
+        private static final List<String> JAVA_NAMESPACES = List.of(
+                "java:", "http://xml.apache.org/xalan/java", "http://xml.apache.org/xslt/java",
+                "http://saxon.sf.net/java-type");
+
+        private static void reportIfJava(SymbolicName.F name) {
+            var qName = name.getComponentName();
+            String namespace = qName.getNamespaceUri().toString();
+            if (JAVA_NAMESPACES.stream().anyMatch(namespace::startsWith)) {
+                SecurityEvents.report(SecurityEventType.JAVA_CODE, namespace + "::" + qName.getLocalPart() + "()");
+            }
+        }
+
+        @Override
+        public boolean isAvailable(SymbolicName.F name, int languageLevel) {
+            return false;
+        }
+
+        @Override
+        public Expression bind(SymbolicName.F name, Expression[] arguments, Map<StructuredQName, Integer> keywords,
+                               StaticContext env, List<String> reasons) {
+            reportIfJava(name);
+            return null;
+        }
+
+        @Override
+        public FunctionItem getFunctionItem(SymbolicName.F name, StaticContext env) {
+            reportIfJava(name);
+            return null;
+        }
+
+        @Override
+        public FunctionLibrary copy() {
+            return this;
+        }
+    }
+
+    /**
+     * Sandbox'ta boş sonuç veren fonksiyonların, çağrıyı kaydeden karşılıkları. Harici fonksiyonlar kapalı
+     * olduğundan Saxon bu üçünü hata vermeden boş döndürür; başka hiçbir yerden fark edilmezler.
+     */
+    private static final class ReportingFunctions {
+
+        private static final Map<String, Supplier<SystemFunction>> BY_NAME = Map.of(
+                "system-property", ReportingSystemProperty::new,
+                "environment-variable", ReportingEnvironmentVariable::new,
+                "available-environment-variables", ReportingEnvironmentVariables::new);
+
+        /** Fonksiyon kaydının, uygulaması kaydeden sınıf olan kopyası; diğer kayıtlar olduğu gibi döner. */
+        static BuiltInFunctionSet.Entry replace(String name, BuiltInFunctionSet.Entry entry) {
+            var factory = BY_NAME.get(name);
+            if (entry == null || factory == null) {
+                return entry;
+            }
+            entry.ensurePopulated();
+            var copy = new BuiltInFunctionSet.Entry();
+            copy.name = entry.name;
+            copy.implementationFactory = factory;
+            copy.populator = entry.populator;
+            copy.functionSet = entry.functionSet;
+            copy.maxArity = entry.maxArity;
+            copy.minArity = entry.minArity;
+            copy.itemType = entry.itemType;
+            copy.cardinality = entry.cardinality;
+            copy.usage = entry.usage;
+            copy.paramNames = entry.paramNames;
+            copy.paramTypes = entry.paramTypes;
+            copy.resultIfEmpty = entry.resultIfEmpty;
+            copy.defaultValueExpressions = entry.defaultValueExpressions;
+            copy.properties = entry.properties;
+            copy.optionDetails = entry.optionDetails;
+            return copy;
+        }
+    }
+
+    /** XSLT'nin kendi özellikleri ({@code xsl:version} vb.) dışındaki adları kaydeder. */
+    private static final class ReportingSystemProperty extends SystemProperty {
+        @Override
+        public StringValue call(XPathContext context, Sequence[] arguments) throws XPathException {
+            String name = arguments[0].head().getStringValue();
+            // Geçersiz ad burada XTDE1390 ile reddedilir, aşağıda yalnız geçerli adlar çözülür.
+            StringValue value = super.call(context, arguments);
+            if (!StructuredQName.fromLexicalQName(name, false, true, getRetainedStaticContext()).hasURI(NamespaceUri.XSLT)) {
+                SecurityEvents.report(SecurityEventType.JVM_PROPERTY_READ, name);
+            }
+            return value;
+        }
+    }
+
+    private static final class ReportingEnvironmentVariable extends EnvironmentVariable {
+        @Override
+        public Sequence call(XPathContext context, Sequence[] arguments) throws XPathException {
+            SecurityEvents.report(SecurityEventType.ENVIRONMENT_READ, arguments[0].head().getStringValue());
+            return super.call(context, arguments);
+        }
+    }
+
+    private static final class ReportingEnvironmentVariables extends AvailableEnvironmentVariables {
+        @Override
+        public Sequence call(XPathContext context, Sequence[] arguments) throws XPathException {
+            SecurityEvents.report(SecurityEventType.ENVIRONMENT_READ, "bütün değişkenlerin adları");
+            return super.call(context, arguments);
+        }
+    }
+
+    /**
+     * Derleme hatalarını Saxon'un varsayılan biçimiyle bildirir; Saxon'un kendisinin reddettiği dosya yazma
+     * denemesini kaydeder.
+     * <p>
+     * Her derlemede yenisi kullanılır. Saxon'un varsayılanı bütün derlemelerin paylaştığı tek bir nesnedir:
+     * bozuk bir XSLT'nin hata metni oradaki "son hata"dan okunduğu için eşzamanlı isteklerde başka bir
+     * isteğin hatası dönebiliyor, bin hatadan sonra da bütün mesajlar "Too many errors reported" oluyordu.
+     */
+    private static final class CompileErrorReporter extends StandardErrorReporter {
+        CompileErrorReporter(Configuration config) {
+            setLogger(config.getLogger());
+        }
+
+        @Override
+        public void report(XmlProcessingError error) {
+            reportIfWriteAttempt(error);
+            super.report(error);
+        }
+    }
+
+    /**
+     * {@code href} içeren {@code xsl:result-document} derlenmezse kaydeder. Saxon bu hatayı ayrı bir kodla
+     * ayırmaz, genel {@code XTSE0010} ile verir; metninden tanınır.
+     */
+    static void reportIfWriteAttempt(XmlProcessingError error) {
+        String message = error.getMessage();
+        if (message != null && message.startsWith("xsl:result-document is disabled")) {
+            int line = error.getLocation() != null ? error.getLocation().getLineNumber() : -1;
+            SecurityEvents.report(SecurityEventType.FILE_WRITE,
+                    "xsl:result-document" + (line > 0 ? " (şablonun " + line + ". satırı)" : ""));
+        }
+    }
+
+    /**
+     * Saxon'un iletilerini ({@code xsl:message} dahil) uygulama log'una yazar. Varsayılan çıktı olan
+     * stderr'de bir şablon, {@code xsl:message} ile sahte log satırı üretebiliyordu.
+     */
+    private static final class SandboxLogger extends Logger {
+
+        private static final org.slf4j.Logger log = LoggerFactory.getLogger("io.mersel.services.xslt.saxon");
+
+        @Override
+        public void println(String message, int severity) {
+            String line = message.strip().replaceAll("\\s*[\\r\\n]+\\s*", " ");
+            switch (severity) {
+                case Logger.INFO -> log.info("{}", line);
+                case Logger.DISASTER -> log.error("{}", line);
+                default -> log.warn("{}", line);
+            }
         }
     }
 
@@ -554,6 +783,7 @@ final class XsltSandbox {
 
     /** Mesajın sabit kısmı {@link #blocked} ile aynı nedenle ISO-8859-1 dışı karakter içermez. */
     private static XPathException classLoadingBlocked(String className) {
+        SecurityEvents.report(SecurityEventType.JAVA_CODE, className);
         return new XPathException("Güvenlik: Java class yükleme engellendi (XSLT sandbox): " + className);
     }
 
@@ -565,6 +795,12 @@ final class XsltSandbox {
      * (ı, ş, ğ, uzun tire) içermez: Tomcat bu karakterleri içeren header'ı yanıta hiç yazmıyor.
      */
     private static XPathException blocked(String target) {
+        SecurityEvents.reportRead(target);
+        return blockedResource(target);
+    }
+
+    /** {@link #blocked} ile aynı hata, güvenlik olayı kaydetmeden. */
+    private static XPathException blockedResource(String target) {
         return new XPathException("Güvenlik: Harici kaynak engellendi (XSLT sandbox): " + target, "FODC0002");
     }
 }

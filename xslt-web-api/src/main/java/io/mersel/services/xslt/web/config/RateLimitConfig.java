@@ -17,7 +17,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import io.mersel.services.xslt.infrastructure.diagnostics.XsltMetrics;
+import io.mersel.services.xslt.infrastructure.security.SecurityEventType;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import io.mersel.services.xslt.web.dto.ErrorResponse;
+import io.mersel.services.xslt.web.infrastructure.ClientIpResolver;
 import io.mersel.services.xslt.web.infrastructure.JsonResponseWriter;
 
 import java.io.IOException;
@@ -100,8 +103,6 @@ public class RateLimitConfig {
      */
     static class RateLimitFilter extends OncePerRequestFilter {
 
-        private static final Logger filterLog = LoggerFactory.getLogger(RateLimitFilter.class);
-
         private final boolean enabled;
         private final int validateLimit;
         private final int transformLimit;
@@ -137,7 +138,7 @@ public class RateLimitConfig {
                 return;
             }
 
-            String clientIp = resolveClientIp(request);
+            String clientIp = ClientIpResolver.resolve(request, behindProxy);
             String uri = request.getRequestURI();
 
             Cache<String, AtomicInteger> counts;
@@ -162,6 +163,10 @@ public class RateLimitConfig {
             if (current > limit) {
                 String endpoint = uri.startsWith("/v1/validate") ? "validate" : "transform";
                 xsltMetrics.recordRateLimitExceeded(endpoint);
+                if (current == limit + 1) {
+                    // Pencere başına bir kez: sınırı aşan istemci log'u dolduramaz.
+                    SecurityEvents.report(SecurityEventType.RATE_LIMITED, endpoint + ", dakikada " + limit + " istek");
+                }
                 JsonResponseWriter.write(response, HttpStatus.TOO_MANY_REQUESTS.value(),
                         new ErrorResponse("Rate limit exceeded",
                                 "Dakika başına maksimum " + limit + " istek. Lütfen bekleyin."));
@@ -169,41 +174,6 @@ public class RateLimitConfig {
             }
 
             filterChain.doFilter(request, response);
-        }
-
-        /**
-         * İstemci IP adresini çözümler.
-         * <p>
-         * {@code behindProxy=false} (varsayılan): TCP bağlantısının uzak adresi kullanılır.
-         * Header'lar tamamen yok sayılır — saldırganın sahte X-Forwarded-For ile
-         * rate limiting'i atlatması engellenir.
-         * <p>
-         * {@code behindProxy=true}: Güvenilir reverse proxy arkasında çalışırken
-         * X-Forwarded-For (ilk IP) → X-Real-IP → remoteAddr sırasıyla çözümlenir.
-         */
-        private String resolveClientIp(HttpServletRequest request) {
-            if (!behindProxy) {
-                return request.getRemoteAddr();
-            }
-
-            String xff = request.getHeader("X-Forwarded-For");
-            if (xff != null && !xff.isBlank()) {
-                String clientIp = xff.split(",")[0].trim();
-                if (filterLog.isTraceEnabled()) {
-                    filterLog.trace("Proxy modu: X-Forwarded-For → {}", clientIp);
-                }
-                return clientIp;
-            }
-
-            String realIp = request.getHeader("X-Real-IP");
-            if (realIp != null && !realIp.isBlank()) {
-                if (filterLog.isTraceEnabled()) {
-                    filterLog.trace("Proxy modu: X-Real-IP → {}", realIp.trim());
-                }
-                return realIp.trim();
-            }
-
-            return request.getRemoteAddr();
         }
     }
 }

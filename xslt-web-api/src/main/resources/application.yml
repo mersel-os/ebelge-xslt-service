@@ -70,6 +70,23 @@ xslt:
   # script hash'leri, connect-src 'none', form-action 'none' ile.
   security:
     csp: ${XSLT_SECURITY_CSP:}
+    # ── Güvenlik Bildirimleri (Slack) ────────────────────────────────
+    # Engellenen her davranış log'a ve xslt_security_events_total metriğine yazılır.
+    # webhook-url doluysa Slack'e de gönderilir. Adres gizli bilgidir: Secret olarak verin.
+    # Slack'e ne gideceği (log ve metrik her zaman tamdır):
+    #   min-severity: LOW | MEDIUM | HIGH | CRITICAL — bu seviyenin altı gitmez; OFF: yalnız include gider
+    #   include: seviyesine bakılmadan gidecek konu ya da olay türleri (virgülle)
+    #   exclude: hiç gitmeyecek konu ya da olay türleri (virgülle); include'a üstün gelir
+    #   Konular: template, xml, html, admin, traffic. Olay türleri README'de.
+    # label: mesajda görünen ortam adı (örn. prod)
+    # repeat-interval: aynı olayın tekrarlarının ilk özet aralığı; sürdükçe uzar
+    slack:
+      webhook-url: ${XSLT_SECURITY_SLACK_WEBHOOK_URL:}
+      min-severity: ${XSLT_SECURITY_SLACK_MIN_SEVERITY:LOW}
+      include: ${XSLT_SECURITY_SLACK_INCLUDE:}
+      exclude: ${XSLT_SECURITY_SLACK_EXCLUDE:}
+      label: ${XSLT_SECURITY_SLACK_LABEL:}
+      repeat-interval: ${XSLT_SECURITY_SLACK_REPEAT_INTERVAL:5m}
   # ── XSLT Sandbox İstisnaları ─────────────────────────────────────
   # Varsayılan: boş. Sandbox'lı XSLT ve Schematron hiçbir dosyayı okuyamaz.
   # İstisna yalnızca varsayılan XSLT şablonlarına ve Schematron'a (özel kurallar

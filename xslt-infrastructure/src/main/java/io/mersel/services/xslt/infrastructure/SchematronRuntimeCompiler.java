@@ -220,6 +220,7 @@ public class SchematronRuntimeCompiler {
         // Saxon hatalarını detaylı yakala
         List<String> compilationErrors = new ArrayList<>();
         xsltCompiler.setErrorReporter(error -> {
+            XsltSandbox.reportIfWriteAttempt(error);
             String msg = error.getMessage();
             if (error.getLocation() != null && error.getLocation().getLineNumber() > 0) {
                 msg = String.format("Satır %d: %s", error.getLocation().getLineNumber(), msg);

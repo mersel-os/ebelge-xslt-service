@@ -30,6 +30,7 @@ E-Fatura, E-İrsaliye, E-Arşiv ve diğer e-dönüşüm belgeleri için XML doğ
 - **Monitoring** — Prometheus metrikleri + Grafana dashboard (30+ panel)
 - **Kimlik Doğrulama** — Token tabanlı admin auth, env'den yapılandırılabilir
 - **Güvenlik Başlıkları** — CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy
+- **Güvenlik Olayları** — Engellenen her davranış log'a ve metriğe yazılır, istenirse Slack'e bildirilir ([ayrıntılar](#güvenlik-olayları-ve-slack-bildirimi))
 - **Filigran** — Dönüştürülmüş HTML'e her basılan sayfada görünen filigran; görünüm `watermark.css` ile özelleştirilebilir ([kılavuz](docs/filigran.md))
 
 ### Teknoloji
@@ -711,6 +712,67 @@ docker run -p 8080:8080 \
 
 > **Güvenlik:** Dizine yalnızca gizli olmayan dosyalar koyun ve salt okunur bağlayın. Dizindeki her dosya, yönetici API'siyle yüklenen şablonlar ve kurallar tarafından okunabilir.
 
+### Güvenlik Olayları ve Slack Bildirimi
+
+Servisin engellediği her davranış bir güvenlik olayı olarak kaydedilir. Log ve metrik her zaman açıktır; webhook adresi verilirse olaylar Slack'e de gönderilir.
+
+```bash
+docker run -p 8080:8080 \
+  -e XSLT_SECURITY_SLACK_WEBHOOK_URL=https://hooks.slack.com/services/... \
+  -e XSLT_SECURITY_SLACK_LABEL=prod \
+  mersel-xslt-service
+```
+
+| Parametre | Env Variable | Varsayılan | Açıklama |
+|-----------|-------------|------------|----------|
+| `xslt.security.slack.webhook-url` | `XSLT_SECURITY_SLACK_WEBHOOK_URL` | (boş) | Slack incoming webhook adresi (`https`). Boşsa Slack kapalıdır. Gizli bilgidir: Secret olarak verin |
+| `xslt.security.slack.min-severity` | `XSLT_SECURITY_SLACK_MIN_SEVERITY` | `LOW` | Gönderilecek en düşük seviye: `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`. `OFF`: yalnız `include` listesi gönderilir |
+| `xslt.security.slack.include` | `XSLT_SECURITY_SLACK_INCLUDE` | (boş) | Seviyesine bakılmadan gönderilecek konu ya da olay türleri, virgülle ayrılmış |
+| `xslt.security.slack.exclude` | `XSLT_SECURITY_SLACK_EXCLUDE` | (boş) | Hiç gönderilmeyecek konu ya da olay türleri; `include`'a üstün gelir |
+| `xslt.security.slack.label` | `XSLT_SECURITY_SLACK_LABEL` | (boş) | Mesajda görünen ortam adı |
+| `xslt.security.slack.repeat-interval` | `XSLT_SECURITY_SLACK_REPEAT_INTERVAL` | `5m` | Aynı olayın tekrarları için ilk özet aralığı |
+
+**Olay türleri**
+
+| Seviye | Konu | Olay türü | Ne oldu |
+|--------|------|-----------|---------|
+| `CRITICAL` | `TEMPLATE` | `JAVA_CODE` | Şablon Java sınıfı yüklemeye ya da çağırmaya çalıştı |
+| `CRITICAL` | `TRAFFIC` | `REPEATED_ATTEMPTS` | Aynı IP'den 10 dakikada 5 farklı yüksek seviye deneme geldi |
+| `HIGH` | `TEMPLATE` | `FILE_READ`, `NETWORK_ACCESS`, `FILE_WRITE` | Şablon dosya okumaya, ağa çıkmaya ya da dosya yazmaya çalıştı |
+| `HIGH` | `TEMPLATE` | `FORBIDDEN_FUNCTION` | `transform()`, `load-xquery-module()` ya da `saxon:doc()` çağrıldı |
+| `HIGH` | `XML` | `XXE`, `ENTITY_BOMB` | XML içinden harici kaynak okuma ya da entity bombası |
+| `HIGH` | `ADMIN` | `PATH_TRAVERSAL`, `ADMIN_LOGIN_LOCKED` | Asset dizini dışına çıkan yol; art arda hatalı girişle kilitlenen hesap |
+| `MEDIUM` | `TEMPLATE` | `ENVIRONMENT_READ`, `JVM_PROPERTY_READ` | Şablon ortam değişkeni ya da JVM özelliği okumaya çalıştı |
+| `MEDIUM` | `ADMIN` | `ADMIN_LOGIN_FAILED` | Hatalı yönetici girişi |
+| `LOW` | `HTML` | `EXTERNAL_SCRIPT`, `SCRIPT_API`, `ACTIVE_HTML` | Üretilen HTML'den script, ağ çağrısı, `iframe`, `onclick` vb. çıkarıldı |
+| `LOW` | `XML` | `UNKNOWN_DTD`, `DOCTYPE_REJECTED` | Tanınmayan DTD ya da DOCTYPE içeren belge |
+| `LOW` | `TEMPLATE` | `UNRESOLVED_RESOURCE` | Şablon göreli adla başka bir dosya istedi (ör. eksik `xsl:import`) |
+| `LOW` | `ADMIN` | `ADMIN_UNAUTHORIZED` | Token'sız ya da süresi dolmuş token'la yönetici isteği |
+| `LOW` | `TRAFFIC` | `RATE_LIMITED` | İstek sınırı aşıldı (dakikada bir kez kaydedilir) |
+
+`include` ve `exclude` konu ya da olay türü adı alır; büyük/küçük harf fark etmez. Slack'e gidecek türler açılışta log'a yazılır, tanınmayan adlar uyarıyla atlanır. Örnekler:
+
+```bash
+# Yalnız ciddi denemeler, bir de yönetici girişiyle ilgili her şey
+XSLT_SECURITY_SLACK_MIN_SEVERITY=HIGH
+XSLT_SECURITY_SLACK_INCLUDE=admin
+
+# HTML temizliği ve istek sınırı dışında her şey
+XSLT_SECURITY_SLACK_EXCLUDE=html,RATE_LIMITED
+
+# Yalnız seçilenler
+XSLT_SECURITY_SLACK_MIN_SEVERITY=OFF
+XSLT_SECURITY_SLACK_INCLUDE=JAVA_CODE,XXE,REPEATED_ATTEMPTS
+```
+
+- **Mesajda ne var:** Engellenen hedef, şablonun kaynağı ve SHA-256'sı, uç, istemci IP'si ve bağlantı adresi, proxy başlıkları (`X-Forwarded-For` vb.), `X-Request-Id`/`X-Correlation-Id` (yoksa üretilen numara), User-Agent, Origin/Referer, belgenin dosya adı, boyutu, SHA-256'sı, ETTN'si ve numarası, sonuç, yanıt kodu ve süre. Aynı bilgiler log'dadır.
+- **Ne yok:** Parola, token, çerez, belgenin alıcı/satıcı/tutar bilgileri. Olayda geçen ağ adreslerinin sorgu değerleri ve kullanıcı bilgisi gizlenir.
+- **Gerçek istemci IP'si:** Servis bir reverse proxy arkasındaysa `XSLT_RATE_LIMIT_BEHIND_PROXY=true` verin; yoksa IP olarak proxy'nin adresi görünür ve art arda deneme tespiti bütün istemcileri tek adres sayar. Proxy başlıkları her durumda ham haliyle de yazılır.
+- **Tekrarlar:** Bir olay (tür + hedef) ilk görüldüğünde birkaç saniye içinde bildirilir. Sürdükçe sayılır ve özet olarak gönderilir; özet aralığı her seferinde dört katına çıkar, en çok 1 saat (`LOW` için 24 saat) olur. Log'daki kayıtlar özetlenmez.
+- **Slack'e ulaşılamazsa:** İstekler etkilenmez; bildirimler bekletilip yeniden denenir. Bekleyenler bellektedir, servis kapanırken gönderilemezse yalnız log'da kalır.
+- **Metrikler:** `xslt_security_events_total{type,severity}` ve `xslt_security_alerts_total{result="sent|retry|rejected"}`.
+- **Kurulumu denemek için:** Yönetim arayüzünde yanlış parolayla giriş yapın; kanala `ADMIN_LOGIN_FAILED` bildirimi düşmelidir.
+
 ### GİB Paket Sync
 
 | Parametre | Env Variable | Varsayılan | Açıklama |
@@ -746,6 +808,7 @@ docker run -p 8080:8080 \
 | **Admin Şifre Reddi** | Varsayılan `changeme` parolası kabul edilmez |
 | **Springdoc Kapatma** | Swagger/Scalar UI production'da devre dışı |
 | **Log Seviyesi** | Root: `WARN`, uygulama: `INFO` |
+| **Log Biçimi** | Satır başına bir JSON nesnesi; hata izi `exception` alanındadır |
 
 ```bash
 docker run -p 8080:8080 \

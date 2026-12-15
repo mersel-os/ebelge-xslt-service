@@ -3,6 +3,8 @@ package io.mersel.services.xslt.web.config;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.mersel.services.xslt.infrastructure.diagnostics.XsltMetrics;
+import io.mersel.services.xslt.infrastructure.security.SecurityEventType;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -113,6 +115,7 @@ public class AuthService {
         if (attempts != null && attempts >= MAX_LOGIN_ATTEMPTS) {
             log.warn("Çok fazla başarısız giriş denemesi ({}), geçici olarak engellendi: {}", attempts, username);
             xsltMetrics.recordLogin("blocked");
+            SecurityEvents.report(SecurityEventType.ADMIN_LOGIN_LOCKED, username);
             return null;
         }
 
@@ -132,6 +135,7 @@ public class AuthService {
 
         failedAttempts.put(username, (attempts != null ? attempts : 0) + 1);
         xsltMetrics.recordLogin("failure");
+        SecurityEvents.report(SecurityEventType.ADMIN_LOGIN_FAILED, username);
         log.warn("Başarısız giriş denemesi: {}", username);
         return null;
     }

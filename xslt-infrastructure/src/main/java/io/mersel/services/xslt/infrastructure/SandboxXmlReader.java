@@ -1,5 +1,7 @@
 package io.mersel.services.xslt.infrastructure;
 
+import io.mersel.services.xslt.infrastructure.security.SecurityEventType;
+import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import net.sf.saxon.trans.XPathException;
 import org.xml.sax.EntityResolver;
 import org.xml.sax.InputSource;
@@ -17,9 +19,10 @@ import javax.xml.parsers.SAXParserFactory;
 import java.io.IOException;
 import java.io.StringReader;
 import java.net.URI;
-import java.util.HashSet;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * {@link XsltSandbox} içindeki XSLT ve XML'leri okuyan ayrıştırıcı.
@@ -46,8 +49,12 @@ final class SandboxXmlReader extends XMLFilterImpl implements EntityResolver2 {
             XsltSandbox.EXTERNAL_PARAMETER_ENTITIES, true,
             XsltSandbox.LOAD_EXTERNAL_DTD, true);
 
+    private static final List<String> ENTITY_LIMITS =
+            List.of("JAXP00010001", "JAXP00010003", "JAXP00010004", "JAXP00010007");
+
     private final boolean rejectUnknownDtd;
-    private final Set<String> externalEntities = new HashSet<>();
+    /** Bildirilen harici entity'ler: ad → adres. */
+    private final Map<String, String> externalEntities = new HashMap<>();
 
     private SandboxXmlReader(XMLReader parser, boolean rejectUnknownDtd) throws SAXException {
         super(parser);
@@ -55,7 +62,7 @@ final class SandboxXmlReader extends XMLFilterImpl implements EntityResolver2 {
         parser.setProperty("http://xml.org/sax/properties/declaration-handler", new DefaultHandler2() {
             @Override
             public void externalEntityDecl(String name, String publicId, String systemId) {
-                externalEntities.add(name);
+                externalEntities.put(name, systemId);
             }
         });
     }
@@ -109,7 +116,12 @@ final class SandboxXmlReader extends XMLFilterImpl implements EntityResolver2 {
     @Override
     public void parse(InputSource input) throws SAXException, IOException {
         externalEntities.clear();
-        super.parse(input);
+        try {
+            super.parse(input);
+        } catch (SAXException e) {
+            reportIfEntityBomb(e);
+            throw e;
+        }
     }
 
     @Override
@@ -129,6 +141,7 @@ final class SandboxXmlReader extends XMLFilterImpl implements EntityResolver2 {
         if (bundled != null) {
             return bundled;
         }
+        SecurityEvents.report(isExternalRead(systemId) ? SecurityEventType.XXE : SecurityEventType.UNKNOWN_DTD, systemId);
         if (rejectUnknownDtd) {
             throw rejected("Güvenlik: Harici DTD engellendi (XSLT sandbox): " + systemId);
         }
@@ -140,10 +153,30 @@ final class SandboxXmlReader extends XMLFilterImpl implements EntityResolver2 {
 
     @Override
     public void skippedEntity(String name) throws SAXException {
-        if (!externalEntities.contains(name)) {
+        if (!externalEntities.containsKey(name)) {
             throw rejected("Entity bildirimi bulunamadi (harici DTD okunmuyor): &" + name + ";");
         }
+        SecurityEvents.report(SecurityEventType.XXE, externalEntities.get(name));
         super.skippedEntity(name);
+    }
+
+    /**
+     * DTD'nin kendisi eski bir belgeden gelebilir. Parametre entity'si ({@code <!ENTITY % x SYSTEM "…">}) ve
+     * açıkça {@code file:} ile verilen bir DTD ise sunucudaki bir kaynağı okutma denemesidir.
+     */
+    private boolean isExternalRead(String systemId) {
+        // JDK ayrıştırıcısı resolver'a entity adını vermez; bildirimlerdeki adresle eşleştirilir.
+        return systemId != null && (systemId.strip().toLowerCase(Locale.ROOT).startsWith("file:")
+                || externalEntities.entrySet().stream()
+                        .anyMatch(entity -> entity.getKey().startsWith("%") && systemId.equals(entity.getValue())));
+    }
+
+    /** JDK'nın entity genişleme sınırları: sayı, tek entity boyutu, toplam boyut ve yerleştirme sayısı. */
+    private static void reportIfEntityBomb(SAXException e) {
+        String message = e.getMessage();
+        if (message != null && ENTITY_LIMITS.stream().anyMatch(message::contains)) {
+            SecurityEvents.report(SecurityEventType.ENTITY_BOMB, "JDK entity sınırı");
+        }
     }
 
     /**
