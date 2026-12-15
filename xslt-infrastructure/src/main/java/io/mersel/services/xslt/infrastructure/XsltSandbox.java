@@ -29,12 +29,9 @@ import net.sf.saxon.s9api.XsltExecutable;
 import net.sf.saxon.trans.SymbolicName;
 import net.sf.saxon.trans.XPathException;
 import org.xml.sax.InputSource;
-import org.xml.sax.SAXException;
 import org.xml.sax.XMLReader;
 
 import javax.xml.XMLConstants;
-import javax.xml.parsers.ParserConfigurationException;
-import javax.xml.parsers.SAXParserFactory;
 import javax.xml.transform.Source;
 import javax.xml.transform.sax.SAXSource;
 import javax.xml.transform.stream.StreamSource;
@@ -67,8 +64,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *       Transformer düzeyindeki result-document handler da her hedefi reddeder.</li>
  *   <li>{@code unparsed-text*()}, {@code json-doc()}, {@code collection()} ve {@code uri-collection()}
  *       {@code FODC0002} hatasıyla reddedilir ({@code unparsed-text-available()} {@code false} döner).</li>
- *   <li>Girdi XML'i ve XSLT, harici DTD yüklemeyen ve harici varlık çözmeyen bir ayrıştırıcıyla okunur.
- *       Aynı ayarlar Saxon'un kendi açtığı ayrıştırıcılara da ({@code parse-xml()} vb.) uygulanır.
+ *   <li>Girdi XML'i ve XSLT, dosya sistemine ve ağa çıkmayan bir ayrıştırıcıyla okunur
+ *       ({@link SandboxXmlReader}): harici varlık çözülmez, harici DTD'lerden yalnızca uygulamayla gelen
+ *       standart W3C kopyaları okunur. Saxon'un kendi açtığı ayrıştırmalar da ({@code parse-xml()} vb.) ondan geçer.
  *       İç DTD alt kümesindeki varlıklar (GİB şablonlarındaki {@code &nbsp;} tanımları gibi)
  *       çalışmaya devam eder; genişleme sınırları {@link XMLConstants#FEATURE_SECURE_PROCESSING} ile gelir.</li>
  *   <li>{@code fn:transform} ve {@code fn:load-xquery-module} yoktur ({@link #UNAVAILABLE_FUNCTIONS}):
@@ -99,15 +97,16 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 final class XsltSandbox {
 
-    private static final String EXTERNAL_GENERAL_ENTITIES =
+    static final String EXTERNAL_GENERAL_ENTITIES =
             "http://xml.org/sax/features/external-general-entities";
-    private static final String EXTERNAL_PARAMETER_ENTITIES =
+    static final String EXTERNAL_PARAMETER_ENTITIES =
             "http://xml.org/sax/features/external-parameter-entities";
-    private static final String LOAD_EXTERNAL_DTD =
+    static final String LOAD_EXTERNAL_DTD =
             "http://apache.org/xml/features/nonvalidating/load-external-dtd";
 
     /**
-     * Hem kendi ayrıştırıcımıza hem Saxon'un açtığı ayrıştırıcılara uygulanan özellikler.
+     * Saxon'un {@link SandboxXmlReader} dışında bir ayrıştırıcı açması durumunda uygulanan özellikler.
+     * {@link SandboxXmlReader} kendi özelliklerini kullanır; Saxon bunları ona da uygulamak ister, yok sayılır.
      * <p>
      * JDK ayrıştırıcısında {@code FEATURE_SECURE_PROCESSING=true}, {@code accessExternalDTD} ve
      * {@code accessExternalSchema} değerlerini de boşa çeker. Bu değerler ayrıca property olarak
@@ -225,36 +224,23 @@ final class XsltSandbox {
     }
 
     /**
-     * İçeriği harici DTD ve varlık çözmeyen bir ayrıştırıcıyla okuyacak kaynak döner.
+     * Girdi XML'ini dosya sistemine ve ağa çıkmayan ayrıştırıcıyla okuyacak kaynak döner.
      */
     static Source secureSource(byte[] content) {
-        return secureSource(new ByteArrayInputStream(content));
+        return new SAXSource(SandboxXmlReader.forDocument(), new InputSource(new ByteArrayInputStream(content)));
     }
 
     /**
-     * İçeriği harici DTD ve varlık çözmeyen bir ayrıştırıcıyla okuyacak kaynak döner.
+     * XSLT'yi dosya sistemine ve ağa çıkmayan ayrıştırıcıyla okuyacak kaynak döner. Girdi XML'inden farkı:
+     * uygulamayla gelmeyen bir harici DTD yok sayılmaz, derleme hatası olur.
      */
-    static Source secureSource(InputStream content) {
-        return new SAXSource(newSecureXmlReader(), new InputSource(content));
+    static Source secureStylesheetSource(byte[] content) {
+        return secureStylesheetSource(new ByteArrayInputStream(content));
     }
 
-    private static XMLReader newSecureXmlReader() {
-        try {
-            var factory = SAXParserFactory.newDefaultInstance();
-            factory.setNamespaceAware(true);
-            factory.setXIncludeAware(false);
-            for (var feature : SECURE_PARSER_FEATURES.entrySet()) {
-                factory.setFeature(feature.getKey(), feature.getValue());
-            }
-            var reader = factory.newSAXParser().getXMLReader();
-            // Yukarıdaki özelliklerle çağrılmaması gerekir; çağrılırsa sessizce boş dönmek yerine reddet.
-            reader.setEntityResolver((publicId, systemId) -> {
-                throw new SAXException("Güvenlik: Harici entity engellendi (XSLT sandbox): " + systemId);
-            });
-            return reader;
-        } catch (ParserConfigurationException | SAXException e) {
-            throw new IllegalStateException("Güvenli XML ayrıştırıcısı oluşturulamadı", e);
-        }
+    /** @see #secureStylesheetSource(byte[]) */
+    static Source secureStylesheetSource(InputStream content) {
+        return new SAXSource(SandboxXmlReader.forStylesheet(), new InputSource(content));
     }
 
     private static Source denyResource(ResourceRequest request) throws XPathException {
@@ -267,7 +253,7 @@ final class XsltSandbox {
 
     /**
      * Politikanın izin verdiği dosyayı kontrol edilen gerçek yoldan kendisi açar; XML olarak okunacak
-     * kaynaklar harici DTD/varlık çözmeyen ayrıştırıcıyla okunur. Diğer her isteği reddeder.
+     * kaynaklar {@link SandboxXmlReader} ile okunur. Diğer her isteği reddeder.
      */
     private record ResourceGate(XsltSandboxPolicy policy) implements ResourceResolver {
         @Override
@@ -283,7 +269,7 @@ final class XsltSandbox {
             }
             var input = new InputSource(content);
             input.setSystemId(request.uri);
-            return new SAXSource(newSecureXmlReader(), input);
+            return new SAXSource(SandboxXmlReader.forDocument(), input);
         }
     }
 
@@ -415,6 +401,29 @@ final class XsltSandbox {
                 }
             }
             return restricted;
+        }
+
+        /** Kendi ayrıştırıcısı olmayan kaynaklar ({@code parse-xml()} gibi) için. */
+        @Override
+        public XMLReader getSourceParser() {
+            return SandboxXmlReader.forDocument();
+        }
+
+        @Override
+        public XMLReader getStyleParser() {
+            return SandboxXmlReader.forStylesheet();
+        }
+
+        /** Saxon'un havuzu kullanılmaz: {@link #getSourceParser()} oradan okumadığı için havuz yalnızca büyürdü. */
+        @Override
+        public void reuseSourceParser(XMLReader parser) {
+            // Bilerek boş.
+        }
+
+        /** @see #reuseSourceParser(XMLReader) */
+        @Override
+        public void reuseStyleParser(XMLReader parser) {
+            // Bilerek boş.
         }
 
         @Override

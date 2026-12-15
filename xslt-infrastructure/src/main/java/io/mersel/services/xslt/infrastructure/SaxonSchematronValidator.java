@@ -293,7 +293,7 @@ public class SaxonSchematronValidator implements ISchematronValidator, Reloadabl
             try {
                 if (assetManager.assetExists(entry.getValue())) {
                     try (var is = assetManager.getAssetStream(entry.getValue())) {
-                        var executable = compiler.compile(XsltSandbox.secureSource(is));
+                        var executable = compiler.compile(XsltSandbox.secureStylesheetSource(is));
                         newCache.put(entry.getKey(), executable);
                         log.debug("  {} pre-compiled XSL yüklendi", entry.getKey());
                     }

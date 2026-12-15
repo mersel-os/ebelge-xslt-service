@@ -28,7 +28,7 @@ import java.util.*;
  * <p>
  * Güvenlik: Kullanıcı XSLT'si, gömülü XSLT ve varsayılan şablon yollarının hepsi
  * {@link XsltSandbox} ile sandbox'lanmış işlemciler üzerinde çalışır; XML ve XSLT
- * harici DTD/varlık çözmeyen bir ayrıştırıcıyla okunur. Operatörün açtığı istisnalar
+ * dosya sistemine ve ağa çıkmayan bir ayrıştırıcıyla okunur. Operatörün açtığı istisnalar
  * ({@link XsltSandboxPolicy}) yalnızca varsayılan şablonlara uygulanır; istekle gelen ve
  * belgeye gömülü XSLT her zaman istisnasız işlemcide derlenir.
  */
@@ -108,7 +108,7 @@ public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
             try {
                 if (assetManager.assetExists(entry.getValue())) {
                     try (var is = assetManager.getAssetStream(entry.getValue())) {
-                        var executable = compiler.compile(XsltSandbox.secureSource(is));
+                        var executable = compiler.compile(XsltSandbox.secureStylesheetSource(is));
                         newCache.put(entry.getKey(), executable);
                         log.debug("  {} XSLT şablonu derlendi", entry.getKey());
                     }
@@ -253,7 +253,7 @@ public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
      * <p>
      * Güvenlik: {@link XsltSandbox} — xsl:import/xsl:include, doc()/document(), unparsed-text,
      * collection, environment-variable, system-property ve xsl:result-document ile dosya sistemine,
-     * ağa ve ortama erişim engellenir; XML ve XSLT harici DTD/varlık çözülmeden okunur.
+     * ağa ve ortama erişim engellenir; XML ve XSLT de dosya sistemine ve ağa çıkmadan okunur.
      */
     private byte[] transformWithCustomXslt(byte[] document, byte[] xsltContent) throws SaxonApiException {
         String xsltString = new String(xsltContent, StandardCharsets.UTF_8);
@@ -261,7 +261,7 @@ public class SaxonXsltTransformer implements IXsltTransformer, Reloadable {
 
         var compiler = XsltSandbox.newCompiler(processor);
         var executable = compiler.compile(
-                XsltSandbox.secureSource(xsltString.getBytes(StandardCharsets.UTF_8)));
+                XsltSandbox.secureStylesheetSource(xsltString.getBytes(StandardCharsets.UTF_8)));
         var transformer = XsltSandbox.load(executable);
 
         var outputStream = new ByteArrayOutputStream();

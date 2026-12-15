@@ -230,7 +230,7 @@ public class SchematronRuntimeCompiler {
 
         XsltExecutable compiled;
         try {
-            compiled = xsltCompiler.compile(XsltSandbox.secureSource(processedXslt));
+            compiled = xsltCompiler.compile(XsltSandbox.secureStylesheetSource(processedXslt));
         } catch (SaxonApiException e) {
             // Derleme hataları varsa detaylı mesaj oluştur
             if (!compilationErrors.isEmpty()) {
