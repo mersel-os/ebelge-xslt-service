@@ -85,6 +85,10 @@ Servis adresleri:
 
 ### Docker ile Çalıştırma
 
+Compose için `XSLT_ADMIN_PASSWORD` zorunludur. Parolayı gizli değer yöneticisinden ortam değişkeni olarak aktarın. Boş veya eksik değerde Compose başlamaz. Yerel kullanımda Compose dosyasının yanındaki `.env` dosyasını yalnızca sahibinin okuyabileceği şekilde koruyun. Çözümlenmiş Compose çıktısını loglara yazmayın.
+
+Eski varsayılanı kullanan kurulumlarda yeni, benzersiz bir parola tanımlayın ve tüm servis örneklerini yeniden oluşturun. Yeniden başlatma bellekteki yönetim oturumlarını sonlandırır.
+
 ```bash
 # Build ve çalıştır
 docker compose up --build
@@ -208,6 +212,8 @@ Başarılı dönüşümde **ham HTML** döner (`text/html`). Metadata, response 
 3. Hiçbiri yoksa → varsayılan XSLT şablonu
 
 > **DOCTYPE sınırı:** Gömülü XSLT içinde tanımlanan dahili entity subset'leri desteklenir. Gömülü XSLT'de harici DTD kullanılamaz; böyle bir şablon kullanılmaz ve varsayılan XSLT'ye dönülür. İstekle yüklenen XSLT'de ve varsayılan şablonlarda standart W3C DTD'leri (XHTML 1.0/1.1 ve karakter setleri) çalışır: uygulamayla gelen kopyadan okunur, ağa çıkılmaz. Diğer harici DTD'ler reddedilir; gereken entity'leri iç alt kümede tanımlayın (`<!DOCTYPE xsl:stylesheet [<!ENTITY nbsp "&#160;">]>`).
+
+**Tarayıcıda görüntüleme.** Önizleme ve yazdırma belgeyi ayrı bir güvenlik kökeninde açar. Sayfa betikleri yönetim arayüzüne veya oturum deposuna erişemez. QR kod betiklerinin çalışması için ters vekil sunucu `Content-Security-Policy` yanıt başlığını korumalıdır. Başlık eksikse arayüz yalnızca statik içeriği gösterir. İndirilen HTML dosyası özgün dönüşüm çıktısıdır. Dosyayı ayrıca açarsanız tarayıcıdaki önizleme yalıtımı geçerli olmaz.
 
 > **XSLT sandbox:** Yüklenen XSLT, gömülü XSLT ve varsayılan şablonlar aynı kısıtlı Saxon yapılandırmasıyla çalışır. `environment-variable()` her zaman boş döner, `system-property()` JVM özelliklerini döndürmez. `doc()`/`document()`, `unparsed-text*()`, `json-doc()`, `collection()`, `uri-collection()` ve `xsl:include`/`xsl:import` hiçbir protokolle dosyaya ya da ağa erişemez. `href` içeren `xsl:result-document` derlenmez; `transform()`, `load-xquery-module()` ve `saxon:doc()` kullanılamaz. Girdi XML'i ve XSLT dosya sistemine ve ağa çıkmadan okunur (bkz. DOCTYPE sınırı). Özel veya gömülü XSLT bu kısıtlara takılırsa varsayılan XSLT'ye dönülür ve neden `X-Xslt-Custom-Error` header'ında bildirilir; varsayılan şablon takılırsa `422` döner. Varsayılan şablonların okuyabileceği dizinler yapılandırmayla açılabilir; bkz. [Okunabilir Dizinler](#okunabilir-dizinler-xslt-sandbox).
 
@@ -805,7 +811,7 @@ XSLT_SECURITY_SLACK_INCLUDE=JAVA_CODE,XXE,REPEATED_ATTEMPTS
 
 | Davranış | Açıklama |
 |----------|----------|
-| **Admin Şifre Reddi** | Varsayılan `changeme` parolası kabul edilmez |
+| **Admin Şifre Reddi** | Boş parola ve eski uygulama veya Compose varsayılanları kabul edilmez |
 | **Springdoc Kapatma** | Swagger/Scalar UI production'da devre dışı |
 | **Log Seviyesi** | Root: `WARN`, uygulama: `INFO` |
 | **Log Biçimi** | Satır başına bir JSON nesnesi; hata izi `exception` alanındadır |
@@ -813,11 +819,13 @@ XSLT_SECURITY_SLACK_INCLUDE=JAVA_CODE,XXE,REPEATED_ATTEMPTS
 ```bash
 docker run -p 8080:8080 \
   -e SPRING_PROFILES_ACTIVE=prod \
-  -e XSLT_ADMIN_PASSWORD=guclu-bir-sifre-buraya \
+  -e XSLT_ADMIN_PASSWORD \
   mersel-xslt-service
 ```
 
 ## Monitoring
+
+`XSLT_ADMIN_PASSWORD` ve `GF_SECURITY_ADMIN_PASSWORD` için iki farklı gizli değer sağlayın. İkinci değişken yeni Grafana kurulumunun ilk yönetici parolasıdır. Mevcut Grafana veri birimini koruyun ve eski parolayı Grafana üzerinden değiştirin. Ortam değişkeni mevcut hesabın parolasını sıfırlamaz.
 
 ```bash
 cd monitoring
@@ -827,7 +835,7 @@ docker compose up -d
 | Servis | Adres |
 |--------|-------|
 | Prometheus | http://localhost:9090 |
-| Grafana | http://localhost:3000 (admin/admin) |
+| Grafana | http://localhost:3000 (kullanıcı `admin`) |
 
 Grafana dashboard 6 bölüm içerir (30+ panel):
 

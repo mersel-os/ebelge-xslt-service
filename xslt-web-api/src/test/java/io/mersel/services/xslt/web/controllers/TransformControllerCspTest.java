@@ -59,6 +59,8 @@ class TransformControllerCspTest {
         String cspWithoutScripts = TransformController.buildTransformCsp(List.of());
 
         for (String csp : List.of(cspWithScripts, cspWithoutScripts)) {
+            assertThat(csp).contains("sandbox allow-scripts allow-modals;", "base-uri 'none'")
+                    .doesNotContain("allow-same-origin", "allow-top-navigation", "allow-popups");
             assertThat(csp).contains("connect-src 'none'");
             assertThat(csp).contains("form-action 'none'");
             assertThat(csp).contains("frame-src 'none'");

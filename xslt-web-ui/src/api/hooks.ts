@@ -103,6 +103,7 @@ export function useTransform() {
       const headers = response.headers;
       const violationsRaw = headers["x-xslt-security-violations"] as string | undefined;
       const meta: TransformMeta = {
+        contentSecurityPolicy: String(headers["content-security-policy"] ?? ""),
         defaultUsed: headers["x-xslt-default-used"] === "true",
         embeddedUsed: headers["x-xslt-embedded-used"] === "true",
         customError: headers["x-xslt-custom-error"] || undefined,

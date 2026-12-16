@@ -49,3 +49,7 @@ xslt-web-api/src/main/resources/static/
 # ── Dotnet Client ──────────────────────────────────────────────────
 clients/**/bin/
 clients/**/obj/
+
+# Local Compose secrets
+**/.env
+**/.env.*

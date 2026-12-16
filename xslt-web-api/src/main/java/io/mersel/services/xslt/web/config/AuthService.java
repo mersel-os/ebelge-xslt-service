@@ -8,11 +8,13 @@ import io.mersel.services.xslt.infrastructure.security.SecurityEvents;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 
 import jakarta.annotation.PostConstruct;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.UUID;
 
 /**
@@ -44,13 +46,12 @@ public class AuthService {
     private static final int MAX_LOGIN_ATTEMPTS = 5;
 
     private final XsltMetrics xsltMetrics;
+    private final Environment environment;
 
-    public AuthService(XsltMetrics xsltMetrics) {
+    public AuthService(XsltMetrics xsltMetrics, Environment environment) {
+        this.environment = environment;
         this.xsltMetrics = xsltMetrics;
     }
-
-    @Value("${spring.profiles.active:}")
-    private String activeProfiles;
 
     @Value("${xslt.admin.username:admin}")
     private String adminUsername;
@@ -66,6 +67,18 @@ public class AuthService {
 
     @PostConstruct
     void init() {
+        // Profil grupları ve programatik olarak etkinleştirilen profiller de geçerlidir.
+        String[] profiles = environment.getActiveProfiles();
+        if (profiles.length == 0) {
+            profiles = environment.getDefaultProfiles();
+        }
+        boolean production = Arrays.stream(profiles).anyMatch(profile -> profile.contains("prod"));
+        if (production && (adminPassword == null || adminPassword.isBlank()
+                || "changeme".equalsIgnoreCase(adminPassword.strip())
+                || "admin".equalsIgnoreCase(adminPassword.strip()))) {
+            throw new IllegalStateException("Set a non-default XSLT_ADMIN_PASSWORD in production.");
+        }
+
         tokens = Caffeine.newBuilder()
                 .maximumSize(tokenCacheMaxSize)
                 .expireAfterWrite(Duration.ofHours(tokenExpiryHours))
@@ -83,19 +96,8 @@ public class AuthService {
             log.warn("╚══════════════════════════════════════════════════════════════╝");
         }
         if ("admin".equals(adminUsername)) {
-            log.warn("  XSLT_ADMIN_USERNAME varsayılan değer (admin). Değiştirmeniz önerilir.");
-        }
-
-        if (activeProfiles != null && activeProfiles.contains("prod")) {
-            if ("changeme".equals(adminPassword)) {
-                throw new IllegalStateException(
-                        "XSLT_ADMIN_PASSWORD must be changed from default value in production! "
-                                + "Set the XSLT_ADMIN_PASSWORD environment variable.");
-            }
-            if ("admin".equals(adminUsername)) {
-                log.error("Production ortamında varsayılan kullanıcı adı (admin) kullanılıyor! "
-                        + "XSLT_ADMIN_USERNAME environment variable'ını değiştirmeniz önerilir.");
-            }
+            log.atLevel(production ? org.slf4j.event.Level.ERROR : org.slf4j.event.Level.WARN)
+                    .log("XSLT_ADMIN_USERNAME varsayılan değer (admin). Değiştirmeniz önerilir.");
         }
     }
 

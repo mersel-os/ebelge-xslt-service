@@ -11,6 +11,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
@@ -140,7 +141,7 @@ class SecurityEventConfigTest {
     @Test
     @DisplayName("hatalı giriş, kilitlenme ve yetkisiz yönetici isteği kaydedilir; parola yazılmaz")
     void adminEvents() throws Exception {
-        var auth = new AuthService(new XsltMetrics(new SimpleMeterRegistry()));
+        var auth = new AuthService(new XsltMetrics(new SimpleMeterRegistry()), new MockEnvironment());
         ReflectionTestUtils.setField(auth, "adminUsername", "yonetici");
         ReflectionTestUtils.setField(auth, "adminPassword", "dogru");
         ReflectionTestUtils.setField(auth, "tokenExpiryHours", 1);

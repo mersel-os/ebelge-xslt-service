@@ -105,6 +105,7 @@ export interface XsltServiceResponse<T> {
 // ─── Transform ──────────────────────────────────────────────────────
 
 export interface TransformMeta {
+  contentSecurityPolicy: string;
   defaultUsed: boolean;
   embeddedUsed: boolean;
   customError?: string;

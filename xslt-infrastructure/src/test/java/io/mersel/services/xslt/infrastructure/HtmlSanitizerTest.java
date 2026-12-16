@@ -1,6 +1,7 @@
 package io.mersel.services.xslt.infrastructure;
 
 import io.mersel.services.xslt.application.models.SanitizationResult;
+import org.jsoup.Jsoup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -490,7 +491,8 @@ class HtmlSanitizerTest {
         String output = new String(result.sanitizedHtml(), StandardCharsets.UTF_8);
 
         assertThat(result.removedScriptCount()).isZero();
-        assertThat(result.allowedScriptHashes()).hasSize(1);
+        String renderedScript = Jsoup.parse(output).expectFirst("script").data();
+        assertThat(result.allowedScriptHashes()).containsExactly(HtmlSanitizer.computeSha256Base64(renderedScript));
         assertThat(output).contains("e-Fatura");
         assertThat(output).contains("ABC2024000001");
         assertThat(output).contains("data:image/png;base64");

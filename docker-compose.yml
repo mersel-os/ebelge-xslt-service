@@ -2,7 +2,7 @@
 # MERSEL XSLT Service - Docker Compose
 # ══════════════════════════════════════════════════════════════════════
 #
-# Kullanım:
+# Kullanım (önce XSLT_ADMIN_PASSWORD tanımlayın):
 #   docker compose up --build
 #
 # Servis Adresleri:
@@ -22,7 +22,7 @@ services:
     environment:
       - JAVA_OPTS=-Xms512m -Xmx2g -XX:+UseZGC -XX:+ZGenerational -XX:MaxDirectMemorySize=512m -XX:+ExitOnOutOfMemoryError
       - SPRING_PROFILES_ACTIVE=prod
-      - XSLT_ADMIN_PASSWORD=${XSLT_ADMIN_PASSWORD:-admin}
+      - XSLT_ADMIN_PASSWORD=${XSLT_ADMIN_PASSWORD:?XSLT_ADMIN_PASSWORD zorunludur}
       - XSLT_ASSETS_EXTERNAL_PATH=/opt/xslt-assets
     deploy:
       resources:

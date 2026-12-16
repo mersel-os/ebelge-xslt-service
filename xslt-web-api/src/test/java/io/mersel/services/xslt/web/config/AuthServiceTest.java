@@ -5,12 +5,17 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.mock.env.MockEnvironment;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 
 /**
  * AuthService birim testleri.
@@ -22,17 +27,46 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AuthServiceTest {
 
     private AuthService authService;
+    private final MockEnvironment environment = new MockEnvironment();
 
     @BeforeEach
     void setUp() throws Exception {
-        authService = new AuthService(new XsltMetrics(new SimpleMeterRegistry()));
+        authService = new AuthService(new XsltMetrics(new SimpleMeterRegistry()), environment);
         setPrivateField("adminUsername", "admin");
         setPrivateField("adminPassword", "changeme");
         setPrivateField("tokenExpiryHours", 24);
         setPrivateField("tokenCacheMaxSize", 10000);
-        setPrivateField("activeProfiles", "");
         // @PostConstruct tetikle — Caffeine cache'i oluşturur
         invokeInit();
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"  ", "changeme", "admin", " Admin ", "CHANGEME"})
+    void productionRejectsMissingAndLegacyPasswords(String password) throws Exception {
+        environment.setActiveProfiles("metrics", "prod");
+        setPrivateField("adminPassword", password);
+        assertThatIllegalStateException().isThrownBy(authService::init)
+                .withMessageContaining("XSLT_ADMIN_PASSWORD");
+    }
+
+    @Test
+    void defaultProductionProfileAlsoRejectsFallback() {
+        environment.setDefaultProfiles("prod");
+        assertThatIllegalStateException().isThrownBy(authService::init);
+    }
+
+    @Test
+    void productionPreservesExplicitPasswordAndTokenLifecycle() throws Exception {
+        environment.setActiveProfiles("prod");
+        String password = " " + UUID.randomUUID() + " ";
+        setPrivateField("adminPassword", password);
+        authService.init();
+        assertThat(authService.login("admin", password.strip())).isNull();
+        String token = authService.login("admin", password);
+        assertThat(authService.validateToken(token)).isEqualTo("admin");
+        authService.logout(token);
+        assertThat(authService.validateToken(token)).isNull();
     }
 
     private void setPrivateField(String fieldName, Object value) throws Exception {

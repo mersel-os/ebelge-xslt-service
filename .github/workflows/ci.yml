@@ -35,6 +35,9 @@ jobs:
         with:
           version: latest
 
+      - name: Check Compose credentials
+        run: node --test scripts/compose-security.test.mjs
+
       - name: Install UI Dependencies
         working-directory: xslt-web-ui
         run: pnpm install --frozen-lockfile
@@ -42,6 +45,12 @@ jobs:
       - name: Build UI
         working-directory: xslt-web-ui
         run: pnpm build
+
+      - name: Test document isolation in Chromium
+        working-directory: xslt-web-ui
+        run: |
+          pnpm exec playwright install --with-deps chromium --only-shell
+          pnpm test:preview
 
       - name: Ensure Static Resources Directory Exists
         run: mkdir -p xslt-web-api/src/main/resources/static

@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { TransformMeta } from "@/api/types";
+import { isolatedDocument } from "./isolated-document";
 
 interface HtmlPreviewProps {
   html: string;
@@ -28,31 +29,36 @@ export function HtmlPreview({ html, meta }: HtmlPreviewProps) {
 
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
-  const sanitizedHtml = html;
+  const preview = useMemo(
+    () => isolatedDocument(html, meta.contentSecurityPolicy),
+    [html, meta.contentSecurityPolicy],
+  );
+  const printFrame = useRef<HTMLIFrameElement>(null);
+  const [printDocument, setPrintDocument] = useState<string>();
 
-  const handlePrint = useCallback(() => {
-    try {
-      const printWindow = window.open("", "_blank");
-      if (!printWindow) { toast.error("Popup engelleyici aktif."); return; }
-      printWindow.document.write(sanitizedHtml);
-      const style = printWindow.document.createElement("style");
-      style.textContent = "@page { margin: 15mm; } body { margin: 0; }";
-      printWindow.document.head.appendChild(style);
-      printWindow.document.close();
-      printWindow.focus();
-      printWindow.print();
-      printWindow.onafterprint = () => printWindow.close();
-    } catch { toast.error("Yazdırma başarısız."); }
-  }, [sanitizedHtml]);
+  useEffect(() => {
+    if (!printDocument) return;
+    const finish = (event: MessageEvent) => {
+      if (event.source === printFrame.current?.contentWindow && event.data === "print-finished") {
+        setPrintDocument(undefined);
+      }
+    };
+    window.addEventListener("message", finish);
+    return () => window.removeEventListener("message", finish);
+  }, [printDocument]);
+
+  const handlePrint = () => {
+    setPrintDocument(isolatedDocument(html, meta.contentSecurityPolicy, true));
+  };
 
   const handleDownload = useCallback(() => {
-    const blob = new Blob([sanitizedHtml], { type: "text/html;charset=utf-8" });
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url; a.download = "preview.html";
     document.body.appendChild(a); a.click();
     document.body.removeChild(a); URL.revokeObjectURL(url);
-  }, [sanitizedHtml]);
+  }, [html]);
 
   const handleCopy = useCallback(async () => {
     try {
@@ -111,6 +117,19 @@ export function HtmlPreview({ html, meta }: HtmlPreviewProps) {
         </div>
       )}
 
+      {printDocument && (
+        <iframe
+          ref={printFrame}
+          srcDoc={printDocument}
+          title="Yazdırma"
+          sandbox="allow-scripts allow-modals"
+          referrerPolicy="no-referrer"
+          aria-hidden="true"
+          tabIndex={-1}
+          className="fixed top-0 -left-[200vw] h-screen w-screen pointer-events-none"
+        />
+      )}
+
       {/* Browser frame */}
       <Tabs defaultValue="preview" className="w-full">
         <div className="overflow-hidden rounded-xl border border-border">
@@ -130,7 +149,7 @@ export function HtmlPreview({ html, meta }: HtmlPreviewProps) {
           </div>
 
           <TabsContent value="preview" className="mt-0">
-            <iframe srcDoc={sanitizedHtml} title="HTML Preview" className="w-full bg-white" style={{ height: "600px" }} sandbox="allow-scripts allow-same-origin" />
+            <iframe srcDoc={preview} referrerPolicy="no-referrer" title="HTML Preview" className="w-full bg-white" style={{ height: "600px" }} sandbox="allow-scripts" />
           </TabsContent>
 
           <TabsContent value="source" className="relative mt-0">

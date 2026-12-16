@@ -245,6 +245,8 @@ public class TransformController {
         }
 
         return String.join("; ",
+                "sandbox allow-scripts allow-modals",
+                "base-uri 'none'",
                 "default-src 'none'",
                 scriptSrc,
                 "style-src 'self' 'unsafe-inline'",
