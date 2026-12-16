@@ -5,3 +5,7 @@ xslt-web-ui/dist
 xslt-web-ui/node_modules
 *.log
 .DS_Store
+
+# Local Compose secrets
+**/.env
+**/.env.*

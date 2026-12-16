@@ -43,6 +43,7 @@ public class WebConfig implements WebMvcConfigurer {
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
                 .allowedHeaders("*")
                 .exposedHeaders(
+                        "Content-Security-Policy",
                         XsltHeaders.DEFAULT_USED,
                         XsltHeaders.EMBEDDED_USED,
                         XsltHeaders.CUSTOM_ERROR,

@@ -2,7 +2,7 @@
 # MERSEL XSLT Service — Monitoring Stack
 # ══════════════════════════════════════════════════════════════════════
 #
-# Kullanım:
+# Kullanım (önce XSLT_ADMIN_PASSWORD ve GF_SECURITY_ADMIN_PASSWORD tanımlayın):
 #   cd monitoring
 #   docker compose up -d --build
 #
@@ -10,7 +10,7 @@
 #   XSLT Service API : http://localhost:8080
 #   Scalar Docs      : http://localhost:8080/scalar.html
 #   Prometheus       : http://localhost:9090
-#   Grafana          : http://localhost:3000  (admin / xslt-service)
+#   Grafana          : http://localhost:3000
 # ══════════════════════════════════════════════════════════════════════
 
 services:
@@ -29,7 +29,7 @@ services:
       - XSLT_ASSETS_EXTERNAL_PATH=/opt/xslt-assets
       - VALIDATION_ASSETS_GIB_SYNC_ENABLED=true
       - XSLT_ADMIN_USERNAME=${XSLT_ADMIN_USERNAME:-admin}
-      - XSLT_ADMIN_PASSWORD=${XSLT_ADMIN_PASSWORD:-admin}
+      - XSLT_ADMIN_PASSWORD=${XSLT_ADMIN_PASSWORD:?XSLT_ADMIN_PASSWORD zorunludur}
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8080/actuator/health"]
       interval: 10s
@@ -66,7 +66,7 @@ services:
       - "3000:3000"
     environment:
       - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=xslt-service
+      - GF_SECURITY_ADMIN_PASSWORD=${GF_SECURITY_ADMIN_PASSWORD:?GF_SECURITY_ADMIN_PASSWORD zorunludur}
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/grafana/dashboards/xslt-service.json
     volumes:
